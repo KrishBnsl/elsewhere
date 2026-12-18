@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"elsewhere/internal/fsutil"
@@ -55,6 +54,31 @@ type catalog struct {
 	cancel                 context.CancelFunc
 	seeds                  []enginePick
 	message                string
+	hoverID                string // song row selected since hoverSince
+	hoverSince             time.Time
+}
+
+// Resolving a link takes a couple of seconds, so start on the song the cursor rests
+// on. Scrolling past rows doesn't send anything.
+const hoverPrefetch = 600 * time.Millisecond
+
+func (c *catalog) prefetchSelection(now time.Time) {
+	if c.step >= 0 || c.editing || c.page.index >= len(c.page.items) {
+		return
+	}
+	row := c.page.items[c.page.index]
+	if row.Kind != "song" {
+		c.hoverID = ""
+		return
+	}
+	if row.ID != c.hoverID {
+		c.hoverID, c.hoverSince = row.ID, now
+		return
+	}
+	if !c.hoverSince.IsZero() && now.Sub(c.hoverSince) >= hoverPrefetch {
+		c.hoverSince = time.Time{}
+		prefetchStream(row.ID)
+	}
 }
 
 func newCatalog(dir string) *catalog { return &catalog{dir: dir, step: -1, indexer: newIndexer()} }
@@ -209,30 +233,24 @@ func fetchCatalog(ctx context.Context, mode, key string, seeds []enginePick) ([]
 }
 
 func runCatalog(ctx context.Context, input []byte) ([]remoteSong, error) {
-	script := providersScript + "\n" + catalogScript
-	var cmd *exec.Cmd
-	if _, err := exec.LookPath("uv"); err == nil {
-		cmd = exec.CommandContext(ctx, "uv", "run", "--no-config", "--no-project", "--with", "ytmusicapi==1.12.4", "python", "-I", "-c", script)
-	} else {
-		cmd = exec.CommandContext(ctx, "python3", "-c", script)
+	var request map[string]any
+	if err := json.Unmarshal(input, &request); err != nil {
+		return nil, err
 	}
-	cmd.Stdin = bytes.NewReader(input)
-	raw, err := cmd.Output()
+	var rows []remoteSong
+	err := youtube.call(ctx, map[string]any{"op": "catalog", "req": request}, &rows)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if errors.Is(err, exec.ErrNotFound) {
+		if errors.Is(err, errNoWorker) || strings.HasPrefix(err.Error(), "Install ") {
 			return nil, errors.New("Install uv or Python with ytmusicapi")
 		}
-		if e, ok := err.(*exec.ExitError); ok && bytes.Contains(e.Stderr, []byte("ModuleNotFoundError")) {
-			return nil, errors.New("Install uv or Python with ytmusicapi")
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			return nil, errors.New("Unexpected catalog response")
 		}
 		return nil, errors.New("Could not load YouTube Music · R retries")
-	}
-	var rows []remoteSong
-	if err = json.Unmarshal(raw, &rows); err != nil {
-		return nil, errors.New("Unexpected catalog response")
 	}
 	var items []remoteSong
 	seen := map[string]bool{}
@@ -249,6 +267,7 @@ func runCatalog(ctx context.Context, input []byte) ([]remoteSong, error) {
 func (p *player) tickCatalog() {
 	c := p.online
 	p.tickIndexer(time.Now())
+	c.prefetchSelection(time.Now())
 	if !c.initialized && p.engineReady == nil {
 		c.initialized = true
 		user := "guest"

@@ -12,25 +12,30 @@ import (
 )
 
 // Keep only the beginning of the compressed stream, in memory. Never block
-// playback on analysis, and never open a second download.
+// playback on analysis. The sample is one ranged request for the first MiB.
 type streamSample struct {
 	mu    sync.Mutex
 	data  []byte
 	ready chan struct{}
+	once  sync.Once
 }
+
+const streamSampleLimit = 1 << 20
 
 func (s *streamSample) Write(b []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	const limit = 1 << 20
-	if len(s.data) < limit {
-		s.data = append(s.data, b[:min(len(b), limit-len(s.data))]...)
-		if len(s.data) == limit {
-			close(s.ready)
+	if len(s.data) < streamSampleLimit {
+		s.data = append(s.data, b[:min(len(b), streamSampleLimit-len(s.data))]...)
+		if len(s.data) == streamSampleLimit {
+			s.finish()
 		}
 	}
 	return len(b), nil
 }
+
+// finish marks the sample complete, even when the song was shorter than the limit.
+func (s *streamSample) finish() { s.once.Do(func() { close(s.ready) }) }
 
 func (s *streamSample) analyze(done <-chan struct{}) (json.RawMessage, error) {
 	select {

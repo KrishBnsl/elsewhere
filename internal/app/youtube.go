@@ -1,18 +1,14 @@
 package app
 
 import (
-	"bufio"
 	"context"
 	"elsewhere/internal/audio"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"maps"
-	"net"
 	"net/url"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -44,7 +40,8 @@ type discovery struct {
 	seeds                []enginePick
 	index, failures      int
 	seen                 map[string]bool
-	favourite, socket    string
+	favourite            string
+	mpv                  *mpvPlayer
 	pending              <-chan remoteSong
 	events               <-chan string
 	cancel, cancelLookup context.CancelFunc
@@ -137,11 +134,20 @@ func ytCommand(ctx context.Context, args ...string) *exec.Cmd {
 }
 
 func lookupSongs(ctx context.Context, source string, n int) []remoteSong {
-	out, _ := ytCommand(ctx, "--flat-playlist", "--playlist-end", fmt.Sprint(n), "-j", "--", source).Output()
+	var rows []remoteSong
+	err := youtube.call(ctx, map[string]any{"op": "lookup", "url": source, "limit": n}, &rows)
+	if errors.Is(err, errNoWorker) {
+		out, _ := ytCommand(ctx, "--flat-playlist", "--playlist-end", fmt.Sprint(n), "-j", "--", source).Output()
+		for _, line := range strings.Split(string(out), "\n") {
+			var s remoteSong
+			if json.Unmarshal([]byte(line), &s) == nil {
+				rows = append(rows, s)
+			}
+		}
+	}
 	var songs []remoteSong
-	for _, line := range strings.Split(string(out), "\n") {
-		var s remoteSong
-		if json.Unmarshal([]byte(line), &s) != nil || !videoID.MatchString(s.ID) {
+	for _, s := range rows {
+		if !videoID.MatchString(s.ID) {
 			continue
 		}
 		clean := func(v string) string {
@@ -191,16 +197,9 @@ func selectRelated(songs []remoteSong, id, title, reason string, seen map[string
 }
 
 func (d *discovery) control(key string, value any) {
-	if d.socket == "" {
-		return
+	if d.mpv != nil {
+		d.mpv.set(key, value)
 	}
-	c, err := net.DialTimeout("unix", d.socket, 50*time.Millisecond)
-	if err != nil {
-		return
-	}
-	defer c.Close()
-	c.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
-	json.NewEncoder(c).Encode(map[string]any{"command": []any{"set_property", key, value}})
 }
 
 func (d *discovery) follow(id string) {
@@ -220,7 +219,6 @@ func (d *discovery) skip() {
 	}
 	d.events = nil
 	d.playing = false
-	d.socket = ""
 }
 
 func (p *player) tickDiscovery(d *discovery) {
@@ -276,6 +274,7 @@ func (p *player) tickDiscovery(d *discovery) {
 	if d.pending == nil && len(d.lineup) > 0 && d.favourite == "" {
 		ch := make(chan remoteSong, 1)
 		ch <- d.lineup[0]
+		prefetchStream(d.lineup[0].ID)
 		d.bufferedID = d.lineup[0].ID
 		d.lineup = d.lineup[1:]
 		d.pending = ch
@@ -304,7 +303,14 @@ func (p *player) tickDiscovery(d *discovery) {
 		d.favourite = ""
 		d.cancelLookup = cancel
 		seen := maps.Clone(d.seen)
-		go func() { defer cancel(); ch <- related(ctx, seed, id, seen) }()
+		go func() {
+			defer cancel()
+			song := related(ctx, seed, id, seen)
+			if song.ID != "" {
+				prefetchStream(song.ID) // resolve the link while this song plays
+			}
+			ch <- song
+		}()
 	}
 	if d.events != nil || p.live.paused {
 		return
@@ -320,65 +326,72 @@ func (p *player) tickDiscovery(d *discovery) {
 		d.seen[song.ID] = true
 		p.active = discoveryAlbum(song)
 		p.notice = "Connecting to YouTube Music…"
-		dir, err := os.MkdirTemp("", "elsewhere-mpv-")
-		if err != nil {
-			p.stopStation()
-			p.notice = err.Error()
-			return
+		if d.mpv == nil {
+			d.mpv = newMPV(p.live.ctx, p.volume)
 		}
 		ctx, cancel := context.WithCancel(p.live.ctx)
 		d.cancel = cancel
-		d.socket = filepath.Join(dir, "ipc")
 		events := make(chan string, 2)
 		d.events = events
 		d.song = song
 		d.likePending = false
 		d.done = make(chan struct{})
 		d.sample = &streamSample{ready: make(chan struct{})}
-		go streamSong(ctx, song.ID, d.socket, p.volume, events, d.sample, d.done)
+		go streamSong(ctx, d.mpv, song.ID, events, d.sample, d.done)
 	default:
 	}
 }
 
-// Feed media bytes directly to mpv. Signed URLs and audio stay out of the library.
-func streamSong(parent context.Context, id, socket string, volume int, events chan<- string, sample *streamSample, done chan struct{}) {
+// Play a song through the session's mpv. The signed link comes from the resolve
+// cache, which was usually filled while the previous song played. A separate ranged
+// request reads the first MiB into memory for Melisma; no audio is written to disk.
+func streamSong(parent context.Context, m *mpvPlayer, id string, events chan<- string, sample *streamSample, done chan struct{}) {
 	outcome := "done"
 	defer close(done)
 	defer func() { events <- outcome }()
-	defer os.Remove(filepath.Dir(socket))
-	defer os.Remove(socket)
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	timer := time.AfterFunc(60*time.Second, cancel)
-	defer timer.Stop()
-	src := ytCommand(ctx, "--no-playlist", "-f", "ba[ext=m4a]/ba/b", "-o", "-", "--", "https://music.youtube.com/watch?v="+id)
-	pipe, err := src.StdoutPipe()
-	if err != nil {
-		return
-	}
-	defer pipe.Close()
-	sink := exec.CommandContext(ctx, "mpv", "--no-config", "--cache-on-disk=no", "--no-video", "--no-ytdl", "--input-terminal=no", "--term-playing-msg=ELSEWHERE_READY", "--term-status-msg=", "--input-ipc-server="+socket, fmt.Sprintf("--volume=%d", volume), "-")
-	sink.Stdin = io.TeeReader(pipe, sample)
-	out, err := sink.StdoutPipe()
-	if err != nil || src.Start() != nil {
-		return
-	}
-	defer func() { cancel(); src.Wait() }()
-	if sink.Start() != nil {
-		return
-	}
-	lines := bufio.NewScanner(out)
-	started := false
-	for lines.Scan() {
-		if !started && lines.Text() == "ELSEWHERE_READY" {
-			timer.Stop()
-			started = true
-			events <- "playing"
+	startBy := time.NewTimer(60 * time.Second)
+	defer startBy.Stop()
+	go func() {
+		select {
+		case <-startBy.C:
+			cancel()
+		case <-ctx.Done():
 		}
+	}()
+	stream, err := resolveStream(ctx, id)
+	if err != nil || stream.usable(ctx) != nil {
+		return
 	}
-	cancel()
-	sink.Wait()
-	if sink.ProcessState != nil && sink.ProcessState.Success() {
-		outcome = "complete"
+	entry, ended, err := m.load(ctx, stream)
+	if err != nil {
+		forgetStream(id)
+		return
+	}
+	if sample != nil {
+		go func() {
+			defer sample.finish()
+			fetchHead(ctx, stream, streamSampleLimit, sample)
+		}()
+	}
+	for {
+		select {
+		case event := <-ended:
+			switch event {
+			case "playing":
+				startBy.Stop()
+				events <- "playing"
+				continue
+			case "eof":
+				outcome = "complete"
+			case "error":
+				forgetStream(id) // the link may have expired
+			}
+			return
+		case <-ctx.Done():
+			m.stop(entry)
+			return
+		}
 	}
 }

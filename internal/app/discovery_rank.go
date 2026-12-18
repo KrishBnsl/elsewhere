@@ -1,10 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"sort"
 	"strings"
 	"time"
@@ -39,34 +39,24 @@ func (e *engine) rank(songs []remoteSong) (map[string]candidateScore, error) {
 	return out, nil
 }
 
-// One bounded prefix per candidate. Close the pipe even if a download stalls.
-// No output template points to a file, and only the DSP summary reaches dhunn.
+// One bounded ranged request per candidate, held in memory. The link is shared
+// with playback, and only the DSP summary reaches dhunn.
 func preview(ctx context.Context, s remoteSong, e *engine) error {
 	if !videoID.MatchString(s.ID) {
 		return errors.New("invalid video")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	src := ytCommand(ctx, "--no-playlist", "--no-cache-dir", "--no-part", "-f", "ba[ext=m4a][protocol=https]/ba[protocol=https]", "-o", "-", "--", "https://music.youtube.com/watch?v="+s.ID)
-	pipe, err := src.StdoutPipe()
+	stream, err := resolveStream(ctx, s.ID)
 	if err != nil {
 		return err
 	}
-	if err = src.Start(); err != nil {
+	var head bytes.Buffer
+	if err = fetchHead(ctx, stream, streamSampleLimit, &head); err != nil {
+		forgetStream(s.ID)
 		return err
 	}
-	data, err := io.ReadAll(io.LimitReader(pipe, 1<<20))
-	pipe.Close()
-	if src.Process != nil {
-		src.Process.Kill()
-	}
-	src.Wait()
-	if err != nil {
-		return err
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
+	data := head.Bytes()
 	summary, err := inspectContext(ctx, data)
 	if err != nil {
 		return err
