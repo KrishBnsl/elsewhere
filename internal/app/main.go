@@ -239,6 +239,7 @@ func run(args []string) error {
 		p.sessionPath = filepath.Join(config, "Elsewhere", "sessions", "online.json")
 		p.restoreSession()
 		p.online = newCatalog(filepath.Join(config, "Elsewhere"))
+		youtube.warm() // start the YouTube worker while the profile loads
 		defer p.online.indexer.interrupt()
 		p.online.stop()
 		ready := make(chan engineStart, 1)

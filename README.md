@@ -18,7 +18,9 @@ On Linux and macOS, run `elsewhere` for the online player. No downloads, account
 
 Melisma ranks starting tracks using your listening history, audio features and skip model when available. For You combines related YouTube Music mixes with your preferences. Refresh the home page to pick up recent feedback. Searches, including recommendation queries derived from your preferences and listening, go to YouTube Music. The unofficial catalog integration uses public results, which can change or be unavailable in your region. It does not sync a Google account.
 
-Online playback requires the matching online build of `dhunn`, current `yt-dlp`, `mpv`, `ffmpeg` and Node or Deno. For catalog browsing install `uv` (it resolves the pinned ytmusicapi package on first use) or install Python 3 with `ytmusicapi==1.12.4`. The two binaries should be in the same folder. This development version is not yet in the published installer.
+Online playback requires the matching online build of `dhunn`, current `yt-dlp`, `mpv`, `ffmpeg` and Node or Deno. For catalog browsing install `uv` (it resolves the pinned ytmusicapi package and the yt-dlp Python package on first use) or install Python 3 with `ytmusicapi==1.12.4` and `yt-dlp[default]`.
+
+One YouTube worker process starts with the player and stays open for the session, and one mpv plays every song. While a song plays, Elsewhere already finds the playable link for the next one, so the next song usually starts in well under a second. Resting the cursor on a song for a moment does the same before you press Enter. The links are kept only in memory, for up to 90 minutes. Without the Python yt-dlp package, Elsewhere falls back to running the `yt-dlp` command for each song, which is slower. The worker logs to `youtube.log` in Elsewhere's cache folder. The two binaries should be in the same folder. This development version is not yet in the published installer.
 
 For the existing local player, run `elsewhere ~/Music` or pass another folder. Windows continues to use local mode by default.
 
@@ -109,7 +111,7 @@ Starting a track opens a centered Now Playing popup. It checks for a local `cove
 
 Run **/discover** (or **/yt**) to start continuous streaming on Linux or macOS. You need a Melisma profile with analyzed songs, plus `mpv`, `ffmpeg` and a current `yt-dlp` on PATH. Install Node or Deno for YouTube extraction.
 
-Elsewhere asks Melisma for its next picks, searches YouTube Music for their artists and titles, then follows related mixes through yt-dlp. YouTube receives these searches and playback requests. Audio streams directly to mpv on the default output. Nothing is imported into your music folder. A connection delay between songs is normal.
+Elsewhere asks Melisma for its next picks, searches YouTube Music for their artists and titles, then follows related mixes through yt-dlp. YouTube receives these searches and playback requests. Audio streams directly to mpv on the default output. The next song's link is fetched while the current one plays. Nothing is imported into your music folder. A connection delay between songs is normal.
 
 Space pauses, **>** skips and **+/-** change volume. In Now Playing, **\*** steers the next lookup toward the current track. Use **/discover off** or play a local album to stop.
 

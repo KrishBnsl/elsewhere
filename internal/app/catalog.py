@@ -3,7 +3,22 @@ import json
 from difflib import SequenceMatcher
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from ytmusicapi import YTMusic
+import threading
+try:
+    from ytmusicapi import YTMusic
+except ImportError:
+    YTMusic = None
+
+_clients = threading.local()
+
+
+def music():
+    """One YouTube Music client per worker thread, so its HTTPS session stays open."""
+    if YTMusic is None:
+        raise RuntimeError("ytmusicapi unavailable")
+    if getattr(_clients, "yt", None) is None:
+        _clients.yt = YTMusic()
+    return _clients.yt
 
 
 def item(row, kind, note=""):
@@ -36,7 +51,7 @@ def curated(yt, query, category):
 
 def mix(seed):
     try:
-        yt = YTMusic()
+        yt = music()
         query = seed["query"]
         source = seed.get("source") or "preference"
         results = optional(curated,yt,query,source) if source in ("genre","mood") else None
@@ -83,7 +98,7 @@ def listing(req):
                         output.append(song)
                         break
         return output
-    yt = YTMusic()
+    yt = music()
     if mode == "artist":
         artist = yt.get_artist(key)
         songs = artist.get("songs") or {}
@@ -104,5 +119,3 @@ def listing(req):
         return [item(x, "song") for x in data["tracks"] if x.get("isAvailable", True)]
     return [item(x, mode[:-1]) for x in yt.search(key, filter=mode, limit=40) if x.get("isAvailable", True)]
 
-
-print(json.dumps(listing(json.load(sys.stdin))))

@@ -32,14 +32,14 @@ func TestDiscoveryLive(t *testing.T) {
 	}
 	t.Log(song)
 	events := make(chan string, 2)
-	socket := filepath.Join(t.TempDir(), "ipc")
 	sample := &streamSample{ready: make(chan struct{})}
 	done := make(chan struct{})
-	go streamSong(ctx, song.ID, socket, 0, events, sample, done)
+	m := newMPV(ctx, 0)
+	go streamSong(ctx, m, song.ID, events, sample, done)
 	if <-events != "playing" {
 		t.Fatal("playback failed")
 	}
-	d := discovery{socket: socket}
+	d := discovery{mpv: m}
 	d.control("pause", true)
 	summary, err := sample.analyze(done)
 	if err != nil {
