@@ -34,6 +34,7 @@ func (s radioStation) artwork() *audio.Cover {
 var stopRadioStation = radioStation{name: "Stop radio", description: "Return to the library"}
 
 type liveRadio struct {
+	discovery  *discovery
 	station    radioStation
 	paused     bool
 	connecting time.Time
@@ -105,6 +106,7 @@ func (p *player) tuneStation(station radioStation) {
 
 func (p *player) clearLiveStation() {
 	if p.live != nil {
+		p.recordDiscovery("choose")
 		p.live.cancel()
 		p.live = nil
 	}
@@ -123,6 +125,17 @@ func (p *player) stopStation() {
 
 func (p *player) toggleLivePlayback() {
 	live := p.live
+	if d := p.discovery(); d != nil {
+		if live.paused {
+			d.started = time.Now()
+		} else {
+			d.elapsed = d.position()
+			d.started = time.Time{}
+		}
+		live.paused = !live.paused
+		d.control("pause", live.paused)
+		return
+	}
 	if !live.paused {
 		p.pauseLive()
 		return
@@ -158,6 +171,10 @@ func (p *player) liveStatus() string {
 }
 
 func (p *player) updateLive(now time.Time) {
+	if d := p.discovery(); d != nil {
+		p.tickDiscovery(d)
+		return
+	}
 	live := p.live
 	if !live.paused {
 		switch audio.LiveStatus() {

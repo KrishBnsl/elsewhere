@@ -10,7 +10,7 @@
 # Options (pass after `sh -s --` when piping, e.g. `| sh -s -- --source`):
 #   --source           build from source instead of downloading (needs Go 1.25+ and Rust)
 #   --bin-dir DIR      where to put the programs (default: ~/.local/bin)
-#   --music DIR        the music folder to analyze (default: ~/Music)
+#   --music DIR        optional music folder to analyze
 #   --name NAME        who's listening (default: asks, or your user name)
 #   --no-setup         only install the programs
 #   --no-modify-path   don't add the bin folder to your shell's PATH
@@ -27,7 +27,7 @@ REPO_MELISMA="https://github.com/KrishBnsl/Melisma.git"
 RELEASE_URL="${ELSEWHERE_RELEASE_URL:-https://github.com/KrishBnsl/elsewhere/releases/latest/download}"
 
 BIN_DIR="$HOME/.local/bin"
-MUSIC="$HOME/Music"
+MUSIC=""
 NAME=""
 SOURCE=0
 SETUP=1
@@ -218,13 +218,13 @@ if [ "$SETUP" -eq 1 ]; then
         "$DHUNN" user add "$NAME" >/dev/null
         say "Melisma will learn $NAME's taste"
     fi
-    if [ -d "$MUSIC" ]; then
+    if [ -n "$MUSIC" ] && [ -d "$MUSIC" ]; then
         if yes_to "Let Melisma listen to the music in $MUSIC now? (about a second a song, once)"; then
             "$DHUNN" analyze "$MUSIC" -q
         else
             note "Later: dhunn analyze \"$MUSIC\" (or /analyze inside Elsewhere)"
         fi
-    else
+    elif [ -n "$MUSIC" ]; then
         note "No folder at $MUSIC. Later: dhunn analyze <your music folder>"
     fi
 fi
@@ -233,8 +233,15 @@ fi
 
 printf '\n'
 say "Ready. Run:  elsewhere"
-note "Type /melisma to let Melisma choose what plays next; /q shows what's coming."
-if [ "$MUSIC" != "$HOME/Music" ]; then
+note "Press / to search YouTube Music or P to edit your taste."
+for tool in yt-dlp mpv ffmpeg; do
+    command -v "$tool" >/dev/null 2>&1 || note "Install $tool for online playback and learning."
+done
+if ! command -v uv >/dev/null 2>&1 && ! python3 -c 'import ytmusicapi' 2>/dev/null; then
+    note "Install uv or Python with ytmusicapi 1.12.4 for catalog browsing."
+fi
+note "For local playback run elsewhere ~/Music."
+if [ -n "$MUSIC" ]; then
     note "Your music is elsewhere: elsewhere \"$MUSIC\""
 fi
 if [ "$OS" = Darwin ]; then

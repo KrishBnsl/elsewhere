@@ -61,7 +61,14 @@ func runTerminal(p *player) error {
 	defer p.stopLyricsLookup()
 	defer p.stopCoverLookup()
 	// Runs first: tell Melisma where the song was left while it's still playing.
-	defer func() { p.engine.close(audio.State().Elapsed) }()
+	defer func() {
+		if p.online != nil {
+			p.online.indexer.interrupt()
+			p.online.stop()
+		}
+		p.clearLiveStation()
+		p.engine.close(audio.State().Elapsed)
+	}()
 	defer func() {
 		if err := p.saveSession(); err != nil {
 			fmt.Fprintln(os.Stderr, "Save session:", err)
@@ -212,13 +219,32 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	albums, err := scanLibrary(path)
-	if err != nil {
-		return err
+	var albums []*album
+	online := len(args) == 0 && runtime.GOOS != "windows"
+	if !online {
+		albums, err = scanLibrary(path)
+		if err != nil {
+			return err
+		}
 	}
 	config, err := os.UserConfigDir()
 	if err != nil {
 		return err
+	}
+	if online {
+		p := &player{path: path, volume: 70, output: -1}
+		if saved, err := os.ReadFile(filepath.Join(config, "Elsewhere", "theme")); err == nil {
+			applyTheme(themeByName(string(saved)))
+		}
+		p.sessionPath = filepath.Join(config, "Elsewhere", "sessions", "online.json")
+		p.restoreSession()
+		p.online = newCatalog(filepath.Join(config, "Elsewhere"))
+		defer p.online.indexer.interrupt()
+		p.online.stop()
+		ready := make(chan engineStart, 1)
+		p.engineReady = ready
+		go func() { e, err := launchMode(true); ready <- engineStart{e, err} }()
+		return runTerminal(p)
 	}
 	likes, err := readLikes(filepath.Join(config, "Elsewhere", "likes"))
 	if err != nil {
@@ -238,6 +264,7 @@ func run(args []string) error {
 	p.rebuildPlaylists()
 	p.refreshLikedSongs()
 	p.sessionPath = filepath.Join(config, "Elsewhere", "sessions", fmt.Sprintf("%x.json", sha256.Sum256([]byte(path))))
+
 	p.restoreSession()
 	p.social.client, p.social.err = newFriendsClient(filepath.Join(config, "Elsewhere"))
 	if p.social.client != nil && p.social.client.token != "" {
@@ -254,6 +281,9 @@ func run(args []string) error {
 func Main() {
 	if len(os.Args) == 2 && (os.Args[1] == "--help" || os.Args[1] == "-h") {
 		fmt.Println("Usage: elsewhere [music-folder] | elsewhere update | elsewhere --version")
+		if runtime.GOOS != "windows" {
+			fmt.Println("Run without a folder for YouTube Music. Pass a folder for local playback.")
+		}
 		return
 	}
 	var err error
