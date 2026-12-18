@@ -86,6 +86,9 @@ func (p *player) frame(width, height int) []string {
 	if width < 45 || height < 13 {
 		return []string{row(" Enlarge terminal (45 x 13). :q quits", amber)}
 	}
+	if p.online != nil {
+		return p.catalogFrame(width, height)
+	}
 	th := activeTheme
 	screen := th.screen
 	if screen == "" {
@@ -483,7 +486,11 @@ func (p *player) overlay(rows []string, width int, t track, state string) {
 		info[progressAt] = l(seg{strings.Repeat(activeTheme.box.h, infoWidth-2), border})
 		info[progressAt+1] = l(seg{p.liveStatus(), accent + bold}, seg{"  /  " + p.live.station.provider, dim})
 		if p.notice == "" {
-			info[progressAt+3] = l(seg{"Live broadcast", muted})
+			label := "Live broadcast"
+			if p.discovery() != nil {
+				label = "YouTube Music · Discovery"
+			}
+			info[progressAt+3] = l(seg{label, muted})
 		}
 	}
 	titleRow := len(info)
@@ -574,6 +581,9 @@ func (p *player) overlay(rows []string, width int, t track, state string) {
 	controls := []string{"Space", "Pause", "</>", "Skip", "←/→", "10s", "*", like}
 	if p.live != nil {
 		controls = []string{"Space", "Pause/Resume", "/radio", "Stations"}
+		if p.discovery() != nil {
+			controls = []string{"Space", "Pause", ">", "Skip", "*", "More like this", "/discover off", "Stop"}
+		}
 	} else if t.radioFormat != "" {
 		controls = []string{"Space", "Pause", "</>", "Track", "←/→", "10s", "/radio", "Stations"}
 	}

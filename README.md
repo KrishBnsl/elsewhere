@@ -1,6 +1,49 @@
 # Elsewhere
 
-An amber-on-black terminal player for music files on macOS, Linux and Windows.
+An amber-on-black terminal music player with YouTube Music discovery and [Melisma](https://github.com/KrishBnsl/Melisma) recommendations.
+
+### Start listening
+
+On Linux and macOS, run `elsewhere` for the online player. No downloads, account sign-in, Music folder or initial scan are required. The first launch asks for favorite artists, genres, favorite songs and listening moods. Separate answers with commas or press Enter to skip a question. Each listener has a separate preferences file. A new database starts with a listener named Listener. If you have several profiles, set `DHUNN_USER` to the one you want.
+
+| Key | Action |
+|---|---|
+| / | Search YouTube Music |
+| Tab | Switch between songs, artists, albums and playlists during a search |
+| ↑ / ↓ and Enter | Choose a song to play or open a collection |
+| Esc / H | Go back / return to For You |
+| R / P | Refresh the list / edit your preferences |
+| Space / > / * | Pause or resume / skip / like the playing song |
+| + / - / X / Q | Change volume / stop / quit |
+
+Melisma ranks starting tracks using your listening history, audio features and skip model when available. For You combines related YouTube Music mixes with your preferences. Refresh the home page to pick up recent feedback. Searches, including recommendation queries derived from your preferences and listening, go to YouTube Music. The unofficial catalog integration uses public results, which can change or be unavailable in your region. It does not sync a Google account.
+
+Online playback requires the matching online build of `dhunn`, current `yt-dlp`, `mpv`, `ffmpeg` and Node or Deno. For catalog browsing install `uv` (it resolves the pinned ytmusicapi package on first use) or install Python 3 with `ytmusicapi==1.12.4`. The two binaries should be in the same folder. This development version is not yet in the published installer.
+
+For the existing local player, run `elsewhere ~/Music` or pass another folder. Windows continues to use local mode by default.
+
+### Recommendation sources and privacy
+
+The online player shows the first results immediately after the YouTube Music lookup. While For You is open it mixes in related recordings, preserves a place for each available favorite artist and reranks the remaining tracks. The detail line shows where each suggestion came from. Album and playlist playback keeps its original order.
+
+* Melisma uses positive listening history, skips, likes, imported tracks and matching analyzed entries in Elsewhere's likes and playlists. Its ranking also learns from outcomes by provider. Early skips reduce the source score. Likes and completions increase it. Sparse evidence gets less weight.
+* YouTube Music supplies the playable IDs, artist and song results, radio, mood and genre playlists. MusicBrainz supplies recording and contributor relationships. ListenBrainz supplies related artists. ReccoBeats supplies similar tracks and audio descriptors. AcousticBrainz contributes only when matching descriptors exist for both recordings. External features are compared within each service, never substituted for Melisma's DSP measurements.
+* For You sends a rotating song title and artist to public metadata services. Only track and artist queries or public IDs are sent, not the listener database or audio samples. Public metadata responses are reused for seven days in the Elsewhere metadata cache. Last.fm responses are not cached. Set `ELSEWHERE_DISABLE=external` to use YouTube alone or list providers separated by commas, e.g. `ELSEWHERE_DISABLE=lastfm,reccobeats,acousticbrainz`.
+* Last.fm is optional. Set `LASTFM_API_KEY` in your environment or put just the API key in `~/.config/Elsewhere/lastfm.key` with permissions 0600. No account password or API secret is needed. The key file follows XDG_CONFIG_HOME when set.
+* Background analysis runs continuously during online playback, including while you search or browse. It pauses when you pause or stop. The **DSP +N** counter shows new background measurements this session. Melisma skips cached previews and the current and buffered tracks. It draws from the recommendation list and the playback lineup, then fetches related songs when those run out. The player processes one preview at a time, starting at most once every 30 seconds by default. Set `ELSEWHERE_PREVIEW_SECONDS` to a whole number from 10 through 3600 to change the interval. Longer intervals use less data. Each preview reads up to 1 MiB of compressed media into the analyzer and inspects up to the first 45 seconds. Network transfer may be higher because of buffering and retries. Audio passes through pipes and RAM. The persistent preview index in Melisma's database contains a video ID, DSP version, feature vector and measurement time. Previews create no plays, likes, songs or training observations. They may still generate requests to YouTube. Set `ELSEWHERE_PREVIEWS=off` to stop background audio requests. Playing a song still enables normal stream learning.
+
+### Optional history imports
+
+Run `dhunn user list` first, then use the matching profile name in place of NAME. Use an extracted Google Takeout YouTube Music watch-history JSON file or Last.fm scrobble CSV with artist, album, track and UTC date. For Spotify and Apple Music use the existing export formats. Reimporting the same events is safe.
+
+```sh
+dhunn import youtube watch-history.json --user NAME
+dhunn import lastfm scrobbles.csv --user NAME
+dhunn import spotify /path/to/extended-history --user NAME
+dhunn import apple /path/to/apple-export --user NAME
+```
+
+Only entries identified as YouTube Music are accepted from Takeout. If a file lacks music markers, it may import no tracks. Sources without elapsed playback time supply recommendations without guessed listens or skips. Refresh For You with R after importing.
 
 ### Install
 
@@ -18,9 +61,9 @@ Windows (PowerShell, then run Elsewhere in Windows Terminal):
 irm https://raw.githubusercontent.com/KrishBnsl/elsewhere/main/install.ps1 | iex
 ```
 
-It installs `elsewhere` and `dhunn` (to `~/.local/bin`, or `%LOCALAPPDATA%\Programs\Elsewhere` on Windows) and adds that folder to your PATH if needed. Then it asks who's listening, and offers to let Melisma listen to your Music folder once (about a second a song).
+It installs `elsewhere` and `dhunn` (to `~/.local/bin`, or `%LOCALAPPDATA%\Programs\Elsewhere` on Windows) and adds that folder to your PATH if needed. Use `--music` to request an optional local scan on Linux or macOS.
 
-Ready-made programs exist for macOS on Apple Silicon, Linux (x86_64 and arm64) and Windows (x86_64), and need nothing else installed. Linux needs glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39, Arch or later) and ALSA, which desktop systems already have (PipeWire and PulseAudio provide it). On an Intel Mac, or with `sh -s -- --source`, the installer builds both from source instead, which needs Git, [Go](https://go.dev/dl) 1.25 or newer and [Rust](https://rustup.rs), plus a C compiler, `pkg-config` and the ALSA headers on Linux.
+Ready-made programs exist for macOS on Apple Silicon, Linux (x86_64 and arm64) and Windows (x86_64), for local playback. Linux needs glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39, Arch or later) and ALSA, which desktop systems already have (PipeWire and PulseAudio provide it). On an Intel Mac, or with `sh -s -- --source`, the installer builds both from source instead, which needs Git, [Go](https://go.dev/dl) 1.25 or newer and [Rust](https://rustup.rs), plus a C compiler, `pkg-config` and the ALSA headers on Linux.
 
 Options for `install.sh` (put them after `sh -s --` when piping):
 - `--music <folder>`, `--name <name>`, `--bin-dir <folder>`;
@@ -56,9 +99,23 @@ git tag v0.2.0 && git push origin v0.2.0
 
 Once installed, run `elsewhere` from any directory, or pass a different library with `elsewhere "/path/to/your/music"`. The built executable uses macOS audio frameworks and runs without Go.
 
-With no folder argument, Elsewhere scans `~/Music`. The library reads embedded titles, artists, album names, and album artists, including Vorbis comments in FLAC files. Tracks with the same tagged album and album artist can group across folders. Untagged files fall back to folder and filenames. Tracks play in natural path order. **Liked Songs** stays at the top of the library. Press `*` to like or unlike the selected track, or the current track in Now Playing. Likes persist locally between launches. Playlists appear below Liked Songs. Use `/np` then Enter to name a playlist. Tab moves to the optional description. Use `/ap` then Enter to open the fuzzy playlist picker for the selected or playing song. Type to filter, use the arrows to move, and press Enter to add. Playlist entries retain the order in which songs were added.
+### Local library
+
+With a folder argument, the library reads embedded titles, artists, album names, and album artists, including Vorbis comments in FLAC files. Tracks with the same tagged album and album artist can group across folders. Untagged files fall back to folder and filenames. Tracks play in natural path order. **Liked Songs** stays at the top of the library. Press `*` to like or unlike the selected track, or the current track in Now Playing. Likes persist locally between launches. Playlists appear below Liked Songs. Use `/np` then Enter to name a playlist. Tab moves to the optional description. Use `/ap` then Enter to open the fuzzy playlist picker for the selected or playing song. Type to filter, use the arrows to move, and press Enter to add. Playlist entries retain the order in which songs were added.
 
 Starting a track opens a centered Now Playing popup. It checks for a local `cover`, `folder`, or `front` image (JPG or PNG) and embedded art. If neither is available and artist tags are present, it asks whether to download a cover. Press Y or Enter to search [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API/Search/ReleaseGroupSearch) by album title and artist, then fetches the front cover from the [Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive/API). Elsewhere saves the approved cover as `cover.jpg` or `cover.png` beside the song and refreshes Now Playing during playback. Press N to skip or C to bring the prompt back. Existing covers are preserved. Kitty and Ghostty display native images in Now Playing when run directly. Other terminals and multiplexers use the colored text cover. Press Esc to browse while playback continues or M to reopen the popup. The volume row shows app volume and, when available, the Mac output volume. The amber spectrum reads the track being played and overlays the bars on falling characters. Press L to switch to synced lyrics. Elsewhere checks for a matching `.lrc` file next to the audio file, such as `Blue Hour.lrc` next to `Blue Hour.flac`. If there is no local file, it sends the track title, artist, tagged album when available, and duration to [LRCLIB](https://lrclib.net/docs) in the background. Successful results are cached as `.lrc` files under the user cache directory for offline use. The viewer highlights each timestamped line as it plays, for example `[00:12.50]The first line`.
+
+### Discovery from local mode
+
+Run **/discover** (or **/yt**) to start continuous streaming on Linux or macOS. You need a Melisma profile with analyzed songs, plus `mpv`, `ffmpeg` and a current `yt-dlp` on PATH. Install Node or Deno for YouTube extraction.
+
+Elsewhere asks Melisma for its next picks, searches YouTube Music for their artists and titles, then follows related mixes through yt-dlp. YouTube receives these searches and playback requests. Audio streams directly to mpv on the default output. Nothing is imported into your music folder. A connection delay between songs is normal.
+
+Space pauses, **>** skips and **+/-** change volume. In Now Playing, **\*** steers the next lookup toward the current track. Use **/discover off** or play a local album to stop.
+
+With a named listener and the stream-aware `dhunn` beside Elsewhere, Melisma keeps the video ID, title, artist, duration, audio feature vector and listening events in its local database. Discovery samples up to 45 seconds from the first MiB of streamed audio in memory. It saves no audio files. A very early skip can leave too little audio to analyze, but the event is still logged once playback starts. Paused time is excluded from skip positions.
+
+In local mode, the next time the engine starts it rebuilds your taste profile and skip model from these events alongside your local history. Streamed tracks cannot be picked for offline playback. Guest sessions and old engines keep discovery feedback session-only. The opt-in integration test `ELSEWHERE_TEST_YOUTUBE=1 go test ./internal/app -run TestDiscoveryLive` uses a temporary profile and zero playback volume.
 
 ### Melisma
 
@@ -118,7 +175,7 @@ Run `brew install game-music-emu` once to enable **Chiptune Radio**. Elsewhere s
 - Press **g** or use **/find** to search songs, artists, albums and playlists together. Enter plays the result, Tab puts it next, and Right reveals it in the library.
 - Press **N** to play the selection next or **Q** to append it, and **q** to add or remove it. **/q** (or **/queue**) opens the queue, where J/K reorder your own entries, q removes one, X clears them and S saves the queue as a playlist.
 - **/repeat** cycles through track, album and off. **/shuffle** shuffles the current collection. Albums use disc and track numbers where tagged.
-- Consecutive tracks can transition gaplessly during sequential playback. On macOS, **/crossfade** opts into a roughly three-second blend.
+- Consecutive tracks can transition gaplessly during sequential playback. **/crossfade** opts into a roughly three-second blend.
 - **/gain** cycles through track ReplayGain, album ReplayGain and off. **/output** opens the audio output picker. On macOS this changes the system output.
 - Desktop media controls support play, pause, next and previous when available. On Linux and Windows, the newer player controls and output picker require a matching `dhunn` build.
 

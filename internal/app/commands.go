@@ -12,6 +12,7 @@ import (
 type paletteCommand struct{ name, description, alias string }
 
 var slashCommands = []paletteCommand{
+	{"discover", "Stream YouTube Music from Melisma’s picks (/discover off)", "yt"},
 	{"np", "New playlist", ""},
 	{"dp", "Delete a playlist", ""},
 	{"tape", "Save your last five tracks as a mixtape (/tape 10)", ""},
@@ -151,6 +152,12 @@ func (p *player) runSlashCommand(command string, prompt searchPrompt) bool {
 		name := strings.ToLower(words[0])
 		argument := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(command), words[0]))
 		switch name {
+		case "discover", "yt":
+			p.query = prompt.previousQuery
+			p.search()
+			p.albumIndex, p.trackIndex = prompt.albumIndex, prompt.trackIndex
+			p.startDiscovery(argument)
+			return true
 		case "connect", "accept", "invite", "friends", "send", "inbox", "jam", "taste-sync":
 			p.query = prompt.previousQuery
 			p.search()
@@ -246,10 +253,6 @@ func (p *player) runSlashCommand(command string, prompt searchPrompt) bool {
 		p.shuffledAlbum = nil
 		p.notice = fmt.Sprintf("Shuffle · %t", p.shuffle)
 	case "crossfade":
-		if !audio.CrossfadeSupported {
-			p.notice = "Crossfade requires native macOS audio"
-			break
-		}
 		p.cancelTransition()
 		p.crossfade = !p.crossfade
 		p.notice = fmt.Sprintf("Crossfade · %t", p.crossfade)

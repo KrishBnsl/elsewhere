@@ -148,7 +148,6 @@ func UpdateMediaControls(m MediaInfo, s Playback) {
 }
 
 const SwitchOutputRestarts = false
-const CrossfadeSupported = true
 
 func PrepareNext(path string, volume int, overlap float64) bool {
 	name := C.CString(path)

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -20,20 +21,23 @@ import (
 )
 
 type engine struct {
-	mu      sync.Mutex
-	cmd     *exec.Cmd
-	in      *json.Encoder
-	out     *bufio.Scanner
-	closeIn func() error
-	user    string
-	tracks  int
-	mode    string
-	explore float64
-	dead    bool
+	streamJobs     sync.WaitGroup
+	streamLearning bool
+	mu             sync.Mutex
+	cmd            *exec.Cmd
+	in             *json.Encoder
+	out            *bufio.Scanner
+	closeIn        func() error
+	user           string
+	tracks         int
+	mode           string
+	explore        float64
+	dead           bool
 }
 
 // enginePick is one song the engine chose, with its reasons.
 type enginePick struct {
+	Source     string   `json:"source,omitempty"`
 	OK         bool     `json:"ok"`
 	Error      string   `json:"error"`
 	Done       bool     `json:"done"`
@@ -51,21 +55,23 @@ type enginePick struct {
 }
 
 type engineReply struct {
-	DurationMS int64           `json:"duration_ms"`
-	Taste      json.RawMessage `json:"taste"`
-	Hash       string          `json:"hash"`
-	OK         bool            `json:"ok"`
-	Error      string          `json:"error"`
-	Message    string          `json:"message"`
-	Known      bool            `json:"known"`
-	User       string          `json:"user"`
-	Tracks     int             `json:"tracks"`
-	Mode       string          `json:"mode"`
-	Explore    *float64        `json:"exploration"`
-	Songs      []enginePick    `json:"songs"`
-	Paths      []string        `json:"paths"`
-	Lines      []string        `json:"lines"`
-	Added      int             `json:"added"`
+	Online         bool
+	StreamLearning bool            `json:"stream_learning"`
+	DurationMS     int64           `json:"duration_ms"`
+	Taste          json.RawMessage `json:"taste"`
+	Hash           string          `json:"hash"`
+	OK             bool            `json:"ok"`
+	Error          string          `json:"error"`
+	Message        string          `json:"message"`
+	Known          bool            `json:"known"`
+	User           string          `json:"user"`
+	Tracks         int             `json:"tracks"`
+	Mode           string          `json:"mode"`
+	Explore        *float64        `json:"exploration"`
+	Songs          []enginePick    `json:"songs"`
+	Paths          []string        `json:"paths"`
+	Lines          []string        `json:"lines"`
+	Added          int             `json:"added"`
 }
 
 type engineStart struct {
@@ -84,12 +90,16 @@ func startEngine() <-chan engineStart {
 	return ready
 }
 
-func launchEngine() (*engine, error) {
+func launchEngine() (*engine, error) { return launchMode(false) }
+func launchMode(online bool) (*engine, error) {
 	path, err := melisma.Command()
 	if err != nil {
 		return nil, err
 	}
 	cmd := exec.Command(path, "engine")
+	if online {
+		cmd.Env = append(os.Environ(), "ELSEWHERE_ONLINE=1")
+	}
 	if f := melisma.LogFile("engine.log"); f != nil {
 		cmd.Stderr = f
 	}
@@ -112,7 +122,12 @@ func launchEngine() (*engine, error) {
 		e.kill()
 		return nil, err
 	}
+	if online && !hello.Online {
+		e.close(0)
+		return nil, errors.New("install the online build of dhunn")
+	}
 	e.user, e.tracks = hello.User, hello.Tracks
+	e.streamLearning = hello.StreamLearning
 	return e, nil
 }
 
@@ -239,6 +254,7 @@ func (e *engine) close(pos float64) {
 	if e == nil {
 		return
 	}
+	e.streamJobs.Wait()
 	done := make(chan struct{})
 	go func() {
 		e.tell("quit", "pos", pos)

@@ -89,6 +89,23 @@ func (p *player) toggleLike() {
 	if target == nil {
 		return
 	}
+	if d := p.discovery(); d != nil && target == p.current() {
+		if target.path == "" {
+			return
+		}
+		if d.ordered {
+			p.notice = "Liked · continuing in order"
+		} else {
+			d.follow(target.path)
+			p.notice = "Discovery will follow this track"
+		}
+		if d.playing {
+			p.recordDiscovery("like")
+		} else {
+			d.likePending = true
+		}
+		return
+	}
 	if target.radioFormat != "" {
 		p.notice = "Likes are available for local songs"
 		return

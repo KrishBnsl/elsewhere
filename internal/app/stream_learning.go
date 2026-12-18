@@ -1,0 +1,134 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"elsewhere/internal/melisma"
+	"encoding/json"
+	"errors"
+	"os/exec"
+	"sync"
+	"time"
+)
+
+// Keep only the beginning of the compressed stream, in memory. Never block
+// playback on analysis, and never open a second download.
+type streamSample struct {
+	mu    sync.Mutex
+	data  []byte
+	ready chan struct{}
+}
+
+func (s *streamSample) Write(b []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	const limit = 1 << 20
+	if len(s.data) < limit {
+		s.data = append(s.data, b[:min(len(b), limit-len(s.data))]...)
+		if len(s.data) == limit {
+			close(s.ready)
+		}
+	}
+	return len(b), nil
+}
+
+func (s *streamSample) analyze(done <-chan struct{}) (json.RawMessage, error) {
+	select {
+	case <-s.ready:
+	case <-done:
+	case <-time.After(25 * time.Second):
+	}
+	s.mu.Lock()
+	data := s.data
+	s.mu.Unlock()
+	return inspectStream(data)
+}
+
+func inspectStream(data []byte) (json.RawMessage, error) {
+	return inspectContext(context.Background(), data)
+}
+func inspectContext(parent context.Context, data []byte) (json.RawMessage, error) {
+	path, err := melisma.Command()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(parent, 25*time.Second)
+	defer cancel()
+	// Truncated containers can report EOF even with enough decoded samples.
+	decode := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-t", "45", "-vn", "-ac", "1", "-ar", "22050", "-f", "wav", "pipe:1")
+	decode.Stdin = bytes.NewReader(data)
+	wav, _ := decode.Output()
+	if len(wav) < 5*22050*2 {
+		return nil, errors.New("too little stream audio")
+	}
+	inspect := exec.CommandContext(ctx, path, "inspect", "--json", "/dev/stdin")
+	inspect.Stdin = bytes.NewReader(wav)
+	raw, err := inspect.Output()
+	if err != nil {
+		return nil, err
+	}
+	var result struct{ Summary json.RawMessage }
+	if err = json.Unmarshal(raw, &result); err != nil || len(result.Summary) == 0 {
+		return nil, errors.New("no DSP summary")
+	}
+	return result.Summary, nil
+}
+
+func (e *engine) streamEvent(song remoteSong, event string, pos float64, summary json.RawMessage) error {
+	var reply engineReply
+	err := e.call(map[string]any{"op": "stream", "event": event, "source": song.Source, "id": song.ID, "title": song.Title, "artist": song.Channel, "duration": song.Duration, "pos": pos, "summary": summary}, &reply)
+	if err != nil {
+		return err
+	}
+	if !reply.OK {
+		return errors.New(reply.Error)
+	}
+	return nil
+}
+
+func (d *discovery) position() float64 {
+	pos := d.elapsed
+	if !d.started.IsZero() {
+		pos += time.Since(d.started).Seconds()
+	}
+	if d.song.Duration <= 0 {
+		return pos
+	}
+	return min(pos, d.song.Duration)
+}
+
+func (p *player) recordDiscovery(event string) {
+	d := p.discovery()
+	if d == nil || !d.playing || p.engine == nil || !p.engine.streamLearning {
+		return
+	}
+	pos := d.position()
+	if event == "complete" && d.song.Duration > 0 {
+		pos = d.song.Duration
+	}
+	if err := p.engine.streamEvent(d.song, event, pos, nil); err != nil {
+		p.notice = "Melisma couldn't save stream feedback: " + err.Error()
+	}
+}
+
+func (p *player) learnStream(d *discovery) {
+	e := p.engine
+	if e == nil || !e.streamLearning || d.sample == nil {
+		return
+	}
+	p.recordDiscovery("play")
+	e.streamJobs.Add(1)
+	go func(song remoteSong, sample *streamSample, done <-chan struct{}) {
+		defer e.streamJobs.Done()
+		summary, err := sample.analyze(done)
+		if err == nil {
+			err = e.streamEvent(song, "features", 0, summary)
+		}
+		if err != nil {
+			select {
+			case d.learningErrors <- err:
+			default:
+			}
+		}
+	}(d.song, d.sample, d.done)
+}

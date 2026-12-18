@@ -12,6 +12,7 @@ import (
 )
 
 type player struct {
+	online                                *catalog
 	social                                friendsState
 	listenHistory                         []listenEntry
 	blind, revealed, tripDetour           bool
@@ -193,15 +194,30 @@ func (p *player) tick(now time.Time) {
 	case 3:
 		p.handlePlayback("p")
 	case 4:
+		if p.discovery() != nil {
+			if p.live.paused {
+				p.toggleLivePlayback()
+			}
+			break
+		}
 		if !p.jamTransport("play") && !audio.State().Playing {
 			p.handlePlayback(" ")
 		}
 	case 5:
+		if p.discovery() != nil {
+			if !p.live.paused {
+				p.toggleLivePlayback()
+			}
+			break
+		}
 		if !p.jamTransport("pause") && audio.State().Playing {
 			p.handlePlayback(" ")
 		}
 	}
 	p.pollEngine()
+	if p.online != nil {
+		p.tickCatalog()
+	}
 	p.tickAnalysis()
 	p.tickRadio()
 	p.tickJam(now)
@@ -332,6 +348,9 @@ func (p *player) updateLyrics() {
 func (p *player) handle(key string) bool {
 	if key == "\x03" {
 		return false
+	}
+	if p.online != nil {
+		return p.catalogKey(key)
 	}
 	if p.command != nil {
 		return p.handleCommand(key)
@@ -475,7 +494,9 @@ func (p *player) handle(key string) bool {
 		}
 		p.cancelTransition()
 		p.volume = min(100, max(0, p.volume+delta))
-		if t := p.localSong(); t != nil {
+		if d := p.discovery(); d != nil {
+			d.control("volume", p.volume)
+		} else if t := p.localSong(); t != nil {
 			audio.SetVolume(p.trackVolume(*t))
 		} else {
 			audio.SetVolume(p.volume)
@@ -517,6 +538,11 @@ func (p *player) handlePlayback(key string) {
 			}
 		}
 	case "n", ">":
+		if d := p.discovery(); d != nil {
+			p.recordDiscovery("skip")
+			d.skip()
+			return
+		}
 		if p.live != nil {
 			p.notice = "Live broadcast. Use /radio to switch stations."
 		} else if p.radio != nil {
@@ -609,7 +635,7 @@ func (p *player) prepareTransition() {
 	remaining := p.state.Duration - p.state.Elapsed
 	overlap := 0.0
 	window := 1.0
-	if p.crossfade && audio.CrossfadeSupported {
+	if p.crossfade {
 		overlap, window = 3, 3
 	}
 	if remaining > window || remaining <= 0 {
