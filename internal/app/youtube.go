@@ -3,15 +3,17 @@ package app
 import (
 	"context"
 	"elsewhere/internal/audio"
+	"elsewhere/internal/youtube"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/url"
 	"os/exec"
-	"regexp"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -24,10 +26,10 @@ type remoteSong struct {
 	Kind, Note         string
 	Duration           float64
 	reason             string
+	chosen             bool // you chose it (Melisma carries on from it)
 }
 type discovery struct {
 	bufferedID           string
-	fromHome             bool
 	ordered              bool
 	lineup               []remoteSong
 	song                 remoteSong
@@ -43,6 +45,9 @@ type discovery struct {
 	favourite            string
 	mpv                  *mpvPlayer
 	pending              <-chan remoteSong
+	upNext               *remoteSong         // the next song as it stands: an album's next, or Melisma's top-ranked
+	options              []remoteSong        // what Melisma may pick from when this song ends
+	optionsCh            <-chan []remoteSong // updates while the radio list is measured; closed when done
 	events               <-chan string
 	cancel, cancelLookup context.CancelFunc
 	playing              bool
@@ -123,21 +128,11 @@ func discoveryAlbum(s remoteSong) *album {
 	return a
 }
 
-var videoID = regexp.MustCompile("^[a-zA-Z0-9_-]{11}$")
-
-func ytCommand(ctx context.Context, args ...string) *exec.Cmd {
-	flags := []string{"--ignore-config", "--no-progress", "--socket-timeout", "12", "--retries", "1", "--extractor-retries", "1"}
-	if _, err := exec.LookPath("node"); err == nil {
-		flags = append(flags, "--js-runtimes", "node")
-	}
-	return exec.CommandContext(ctx, "yt-dlp", append(flags, args...)...)
-}
-
 func lookupSongs(ctx context.Context, source string, n int) []remoteSong {
 	var rows []remoteSong
-	err := youtube.call(ctx, map[string]any{"op": "lookup", "url": source, "limit": n}, &rows)
-	if errors.Is(err, errNoWorker) {
-		out, _ := ytCommand(ctx, "--flat-playlist", "--playlist-end", fmt.Sprint(n), "-j", "--", source).Output()
+	err := youtube.Call(ctx, map[string]any{"op": "lookup", "url": source, "limit": n}, &rows)
+	if errors.Is(err, youtube.ErrNoWorker) {
+		out, _ := youtube.Command(ctx, "--flat-playlist", "--playlist-end", fmt.Sprint(n), "-j", "--", source).Output()
 		for _, line := range strings.Split(string(out), "\n") {
 			var s remoteSong
 			if json.Unmarshal([]byte(line), &s) == nil {
@@ -147,7 +142,7 @@ func lookupSongs(ctx context.Context, source string, n int) []remoteSong {
 	}
 	var songs []remoteSong
 	for _, s := range rows {
-		if !videoID.MatchString(s.ID) {
+		if !youtube.VideoID.MatchString(s.ID) {
 			continue
 		}
 		clean := func(v string) string {
@@ -166,34 +161,153 @@ func lookupSongs(ctx context.Context, source string, n int) []remoteSong {
 	return songs
 }
 
-func related(ctx context.Context, seed enginePick, id string, seen map[string]bool) remoteSong {
+// radioOptions measures the YouTube radio list of id (or of a search for the seed) and
+// returns the songs Melisma may pick from next. onBatch sees them as measuring goes.
+func radioOptions(ctx context.Context, seed enginePick, id string, seen map[string]bool, ch chooser, onBatch func([]remoteSong)) []remoteSong {
 	reason := "Related to your selection"
 	if id == "" {
 		q := strings.TrimSpace(seed.Artist + " " + seed.Title)
 		if q == "" {
-			return remoteSong{}
+			return nil
 		}
 		hits := lookupSongs(ctx, "https://music.youtube.com/search?q="+url.QueryEscape(q), 6)
 		if len(hits) == 0 {
-			return remoteSong{}
+			return nil
 		}
 		id = hits[0].ID
 		reason = "Inspired by " + q
 	}
 	songs := lookupSongs(ctx, "https://music.youtube.com/watch?v="+id+"&list=RDAMVM"+id, 35)
-	return selectRelated(songs, id, seed.Title, reason, seen)
+	for i := range songs {
+		songs[i].reason = reason // YouTube's reason, until Melisma gives its own
+	}
+	sample := func(s remoteSong) (json.RawMessage, error) { return sampleSummary(ctx, s) }
+	return gatherOptions(songs, id, seed.Title, seen, ch, sample, youtube.MeasureAllowed, onBatch)
 }
 
-func selectRelated(songs []remoteSong, id, title, reason string, seen map[string]bool) remoteSong {
+// Songs longer than this are mixes or compilations, not songs to play next.
+const maxSongSeconds = 720
+
+// Songs measured per song played, at most: each costs a YouTube link lookup and 1 MiB.
+// Measured songs are kept, so as radio lists repeat, fewer need measuring.
+const measureBudget = 12
+
+// Songs measured at once. Most of a link lookup is yt-dlp solving YouTube's JavaScript
+// challenge, so a few at a time cut the wait without more requests.
+const measureAtOnce = 3
+
+// chooser is what choosing the next song needs from Melisma.
+type chooser interface {
+	rankRefs(refs []string) (map[string]engineRank, error)
+	measure(s remoteSong, summary json.RawMessage) error
+	pickFrom(refs []string) (enginePick, error)
+}
+
+func refsOf(songs []remoteSong) []string {
+	var refs []string
 	for _, s := range songs {
-		if s.ID == id || seen[s.ID] || s.Duration < 60 || s.Duration > 720 || strings.EqualFold(s.Title, title) {
+		refs = append(refs, ref(s.ID))
+	}
+	return refs
+}
+
+// gatherOptions measures the songs in a radio list that Melisma hasn't heard, a few at
+// a time (while YouTube allows it), and returns the songs it may pick from.
+func gatherOptions(songs []remoteSong, id, title string, seen map[string]bool, ch chooser,
+	sample func(remoteSong) (json.RawMessage, error), allowed func() bool, onBatch func([]remoteSong)) []remoteSong {
+	var opts []remoteSong
+	for _, s := range songs {
+		if eligible(s, id, title, seen) {
+			opts = append(opts, s)
+		}
+	}
+	if ch == nil || len(opts) == 0 {
+		return opts
+	}
+	ranks, err := ch.rankRefs(refsOf(opts))
+	if err != nil {
+		return opts
+	}
+	var todo []remoteSong
+	for _, s := range opts {
+		if !ranks[ref(s.ID)].Measured {
+			todo = append(todo, s)
+		}
+	}
+	todo = todo[:min(len(todo), measureBudget)]
+	if onBatch != nil {
+		onBatch(opts) // the list itself, so a skip before measuring can still move on
+	}
+	for len(todo) > 0 && allowed() {
+		batch := todo[:min(measureAtOnce, len(todo))]
+		todo = todo[len(batch):]
+		var wg sync.WaitGroup
+		for _, s := range batch {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if summary, err := sample(s); err == nil {
+					ch.measure(s, summary)
+				}
+			}()
+		}
+		wg.Wait()
+		if onBatch != nil {
+			onBatch(opts)
+		}
+	}
+	return opts
+}
+
+// topRanked is the measured song Melisma ranks highest now, with its reason, or nil.
+// Ranking changes nothing, so it can follow every batch and every steer.
+func topRanked(opts []remoteSong, ch chooser) *remoteSong {
+	if ch == nil || len(opts) == 0 {
+		return nil
+	}
+	ranks, err := ch.rankRefs(refsOf(opts))
+	if err != nil {
+		return nil
+	}
+	var best *remoteSong
+	bestScore := 0.0
+	for _, s := range opts {
+		r := ranks[ref(s.ID)]
+		if !r.Measured || r.Score == nil || (best != nil && *r.Score <= bestScore) {
 			continue
 		}
-		s.reason = reason
-		s.Source = "youtube-radio"
-		return s
+		s.Source, s.reason = "melisma", strings.Join(r.Why, " · ")
+		best, bestScore = &s, *r.Score
 	}
-	return remoteSong{}
+	return best
+}
+
+// chooseFrom asks Melisma for the next song among the options, when the song playing
+// ends; without its choice it's YouTube's order.
+func chooseFrom(opts []remoteSong, ch chooser) remoteSong {
+	if len(opts) == 0 {
+		return remoteSong{}
+	}
+	fallback := opts[0]
+	fallback.Source = "youtube-radio"
+	if ch == nil {
+		return fallback
+	}
+	pick, err := ch.pickFrom(refsOf(opts))
+	if err != nil {
+		return fallback
+	}
+	for _, s := range opts {
+		if ref(s.ID) == pick.Path {
+			s.Source, s.reason = "melisma", strings.Join(pick.Why, " · ")
+			return s
+		}
+	}
+	return fallback
+}
+
+func eligible(s remoteSong, id, title string, seen map[string]bool) bool {
+	return s.ID != id && !seen[s.ID] && s.Duration >= 60 && s.Duration <= maxSongSeconds && !strings.EqualFold(s.Title, title)
 }
 
 func (d *discovery) control(key string, value any) {
@@ -203,14 +317,28 @@ func (d *discovery) control(key string, value any) {
 }
 
 func (d *discovery) follow(id string) {
-	if !videoID.MatchString(id) {
+	if !youtube.VideoID.MatchString(id) {
 		return
 	}
 	if d.cancelLookup != nil {
 		d.cancelLookup()
 	}
 	d.pending = nil
+	d.upNext = nil
+	d.options, d.optionsCh = nil, nil
 	d.favourite = id
+}
+
+// peekNext takes the next song as soon as it's chosen, so it can be shown before it plays.
+func (d *discovery) peekNext() {
+	if d.upNext != nil || d.pending == nil {
+		return
+	}
+	select {
+	case song := <-d.pending:
+		d.upNext = &song
+	default:
+	}
 }
 
 func (d *discovery) skip() {
@@ -274,12 +402,13 @@ func (p *player) tickDiscovery(d *discovery) {
 	if d.pending == nil && len(d.lineup) > 0 && d.favourite == "" {
 		ch := make(chan remoteSong, 1)
 		ch <- d.lineup[0]
-		prefetchStream(d.lineup[0].ID)
+		youtube.Prefetch(d.lineup[0].ID)
 		d.bufferedID = d.lineup[0].ID
 		d.lineup = d.lineup[1:]
 		d.pending = ch
 	}
-	if d.pending == nil {
+	d.receiveOptions(p)
+	if d.pending == nil && d.optionsCh == nil && d.options == nil {
 		if len(d.seeds) == 0 {
 			p.stopStation()
 			return
@@ -296,27 +425,47 @@ func (p *player) tickDiscovery(d *discovery) {
 		if d.favourite == "" {
 			d.index++
 		}
-		ch := make(chan remoteSong, 1)
-		d.pending = ch
-		ctx, cancel := context.WithTimeout(p.live.ctx, 45*time.Second)
+		updates := make(chan []remoteSong, measureBudget/measureAtOnce+2)
+		d.optionsCh = updates
+		ctx, cancel := context.WithTimeout(p.live.ctx, 150*time.Second)
 		id := d.favourite
+		if id == "" && p.online != nil {
+			id = d.song.ID // online, the next song comes from the radio of the one playing
+		}
 		d.favourite = ""
 		d.cancelLookup = cancel
 		seen := maps.Clone(d.seen)
+		choose := p.chooser()
 		go func() {
 			defer cancel()
-			song := related(ctx, seed, id, seen)
-			if song.ID != "" {
-				prefetchStream(song.ID) // resolve the link while this song plays
+			defer close(updates)
+			send := func(opts []remoteSong) {
+				select {
+				case updates <- slices.Clone(opts):
+				default:
+				}
 			}
-			ch <- song
+			send(radioOptions(ctx, seed, id, seen, choose, send))
 		}()
 	}
+	d.peekNext()
 	if d.events != nil || p.live.paused {
 		return
 	}
-	select {
-	case song := <-d.pending:
+	var song remoteSong
+	switch {
+	case d.pending != nil && d.upNext != nil: // an album's or your chosen next song
+		song = *d.upNext
+	case len(d.options) > 0: // Melisma confirms the song shown as Next, or picks now
+		song = chooseFrom(d.nextChoices(), p.chooser())
+		if d.cancelLookup != nil {
+			d.cancelLookup()
+		}
+	default:
+		return
+	}
+	{
+		d.upNext, d.options, d.optionsCh = nil, nil, nil
 		d.bufferedID = ""
 		d.pending = nil
 		if song.ID == "" {
@@ -338,7 +487,6 @@ func (p *player) tickDiscovery(d *discovery) {
 		d.done = make(chan struct{})
 		d.sample = &streamSample{ready: make(chan struct{})}
 		go streamSong(ctx, d.mpv, song.ID, events, d.sample, d.done)
-	default:
 	}
 }
 
@@ -360,19 +508,19 @@ func streamSong(parent context.Context, m *mpvPlayer, id string, events chan<- s
 		case <-ctx.Done():
 		}
 	}()
-	stream, err := resolveStream(ctx, id)
-	if err != nil || stream.usable(ctx) != nil {
+	stream, err := youtube.Resolve(ctx, id)
+	if err != nil || stream.Usable(ctx) != nil {
 		return
 	}
 	entry, ended, err := m.load(ctx, stream)
 	if err != nil {
-		forgetStream(id)
+		youtube.Forget(id)
 		return
 	}
 	if sample != nil {
 		go func() {
 			defer sample.finish()
-			fetchHead(ctx, stream, streamSampleLimit, sample)
+			youtube.FetchHead(ctx, stream, streamSampleLimit, sample)
 		}()
 	}
 	for {
@@ -386,7 +534,7 @@ func streamSong(parent context.Context, m *mpvPlayer, id string, events chan<- s
 			case "eof":
 				outcome = "complete"
 			case "error":
-				forgetStream(id) // the link may have expired
+				youtube.Forget(id) // the link may have expired
 			}
 			return
 		case <-ctx.Done():
@@ -394,4 +542,59 @@ func streamSong(parent context.Context, m *mpvPlayer, id string, events chan<- s
 			return
 		}
 	}
+}
+
+// nextChoices is what Melisma picks from when the song ends: the song shown as Next if
+// there is one (so what you saw is what plays), otherwise every option.
+func (d *discovery) nextChoices() []remoteSong {
+	if d.upNext != nil {
+		return []remoteSong{*d.upNext}
+	}
+	return d.options
+}
+
+// chooser is Melisma when it can take part in choosing (protocol 2), else nil.
+func (p *player) chooser() chooser {
+	if p.engine != nil && p.engine.streamLearning {
+		return p.engine
+	}
+	return nil
+}
+
+// receiveOptions takes the latest measured radio list and shows what Melisma would
+// pick from it.
+func (d *discovery) receiveOptions(p *player) {
+	for d.optionsCh != nil {
+		select {
+		case opts, ok := <-d.optionsCh:
+			if !ok {
+				d.optionsCh = nil
+				continue
+			}
+			d.options = opts
+			p.rankNext()
+		default:
+			return
+		}
+	}
+}
+
+// prefetchLink starts fetching a song's link (replaced in tests, which stay offline).
+var prefetchLink = youtube.Prefetch
+
+// rankNext shows Melisma's current favourite among the options as Next, and starts
+// fetching its link. Steering calls it so Next follows at once.
+func (p *player) rankNext() {
+	d := p.discovery()
+	if d == nil || len(d.options) == 0 || (d.pending != nil && d.upNext != nil) {
+		return
+	}
+	top := topRanked(d.options, p.chooser())
+	if top == nil {
+		return
+	}
+	if d.upNext == nil || d.upNext.ID != top.ID {
+		prefetchLink(top.ID)
+	}
+	d.upNext = top
 }

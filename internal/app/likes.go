@@ -95,6 +95,10 @@ func (p *player) toggleLike() {
 		}
 		if d.ordered {
 			p.notice = "Liked · continuing in order"
+		} else if p.online != nil {
+			// The next song already comes from this one's radio; Melisma leans toward
+			// what you like without starting the search over.
+			p.notice = "Liked"
 		} else {
 			d.follow(target.path)
 			p.notice = "Discovery will follow this track"

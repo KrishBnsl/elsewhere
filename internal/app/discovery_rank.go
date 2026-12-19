@@ -3,8 +3,8 @@ package app
 import (
 	"bytes"
 	"context"
+	"elsewhere/internal/youtube"
 	"encoding/json"
-	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -17,51 +17,45 @@ type candidateScore struct {
 }
 
 func (e *engine) rank(songs []remoteSong) (map[string]candidateScore, error) {
-	var reply struct {
-		OK    bool
-		Error string
-		Ranks []candidateScore
-	}
-	var candidates []map[string]any
+	var refs []string
 	for _, s := range songs {
-		candidates = append(candidates, map[string]any{"id": s.ID, "source": s.Source, "external": s.External})
+		refs = append(refs, ref(s.ID))
 	}
-	if err := e.call(map[string]any{"op": "rank", "candidates": candidates}, &reply); err != nil {
+	ranks, err := e.rankRefs(refs)
+	if err != nil {
 		return nil, err
 	}
-	if !reply.OK {
-		return nil, errors.New(reply.Error)
-	}
 	out := map[string]candidateScore{}
-	for _, r := range reply.Ranks {
-		out[r.ID] = r
+	for _, s := range songs {
+		r := ranks[ref(s.ID)]
+		score := candidateScore{ID: s.ID, Cached: r.Measured}
+		if r.Score != nil {
+			score.Score = *r.Score
+		}
+		out[s.ID] = score
 	}
 	return out, nil
 }
 
-// One bounded ranged request per candidate, held in memory. The link is shared
-// with playback, and only the DSP summary reaches dhunn.
-func preview(ctx context.Context, s remoteSong, e *engine) error {
-	if !videoID.MatchString(s.ID) {
-		return errors.New("invalid video")
-	}
+// sampleSummary measures a song: one bounded ranged request, held in memory, through
+// `dhunn inspect`. The link is shared with playback.
+func sampleSummary(ctx context.Context, s remoteSong) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	stream, err := resolveStream(ctx, s.ID)
-	if err != nil {
-		return err
-	}
 	var head bytes.Buffer
-	if err = fetchHead(ctx, stream, streamSampleLimit, &head); err != nil {
-		forgetStream(s.ID)
-		return err
+	if err := youtube.Sample(ctx, s.ID, streamSampleLimit, &head); err != nil {
+		return nil, err
 	}
-	data := head.Bytes()
-	summary, err := inspectContext(ctx, data)
+	return inspectContext(ctx, head.Bytes())
+}
+
+// preview measures a song from For You in the background.
+func preview(ctx context.Context, s remoteSong, e *engine) error {
+	summary, err := sampleSummary(ctx, s)
 	if err != nil {
 		return err
 	}
-	return e.streamEvent(s, "preview", 0, summary)
+	return e.measure(s, summary)
 }
 
 // Reserve one slot per favorite and interleave new artists. The remainder
@@ -189,14 +183,4 @@ func (p *player) applyRanking(rows []remoteSong) {
 	}
 	c.page.items = rows
 	c.indexer.offer(rows)
-	if d := p.discovery(); d != nil && d.fromHome {
-		// Only reorder unplayed tracks. Keep the currently buffered next song.
-		var future []remoteSong
-		for _, s := range rows {
-			if !d.seen[s.ID] && s.ID != d.bufferedID {
-				future = append(future, s)
-			}
-		}
-		d.lineup = future
-	}
 }

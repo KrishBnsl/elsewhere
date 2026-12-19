@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -49,6 +50,28 @@ func (s *streamSample) analyze(done <-chan struct{}) (json.RawMessage, error) {
 	return inspectStream(data)
 }
 
+// Songs are measured from 20 s in, past the intro: a 1 MiB sample holds about 65 s.
+// In tests this matched the full track's features better than the first 45 s did.
+const sampleStart = 20
+
+// sampleWindow decodes 45 s from sampleStart, or from the start when the sample is too
+// short for that (a short song, or a higher bitrate).
+func sampleWindow(decode func(start int) []byte) []byte {
+	if wav := decode(sampleStart); len(wav) >= 20*22050*2 {
+		return wav
+	}
+	return decode(0)
+}
+
+// decodeArgs are ffmpeg's arguments for 45 s of mono 22.05 kHz WAV from start seconds.
+func decodeArgs(start int) []string {
+	args := []string{"-nostdin", "-v", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0"}
+	if start > 0 {
+		args = append(args, "-ss", strconv.Itoa(start))
+	}
+	return append(args, "-t", "45", "-vn", "-ac", "1", "-ar", "22050", "-f", "wav", "pipe:1")
+}
+
 func inspectStream(data []byte) (json.RawMessage, error) {
 	return inspectContext(context.Background(), data)
 }
@@ -59,10 +82,13 @@ func inspectContext(parent context.Context, data []byte) (json.RawMessage, error
 	}
 	ctx, cancel := context.WithTimeout(parent, 25*time.Second)
 	defer cancel()
-	// Truncated containers can report EOF even with enough decoded samples.
-	decode := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-t", "45", "-vn", "-ac", "1", "-ar", "22050", "-f", "wav", "pipe:1")
-	decode.Stdin = bytes.NewReader(data)
-	wav, _ := decode.Output()
+	wav := sampleWindow(func(start int) []byte {
+		// Truncated containers can report EOF even with enough decoded samples.
+		decode := exec.CommandContext(ctx, "ffmpeg", decodeArgs(start)...)
+		decode.Stdin = bytes.NewReader(data)
+		out, _ := decode.Output()
+		return out
+	})
 	if len(wav) < 5*22050*2 {
 		return nil, errors.New("too little stream audio")
 	}
@@ -79,18 +105,6 @@ func inspectContext(parent context.Context, data []byte) (json.RawMessage, error
 	return result.Summary, nil
 }
 
-func (e *engine) streamEvent(song remoteSong, event string, pos float64, summary json.RawMessage) error {
-	var reply engineReply
-	err := e.call(map[string]any{"op": "stream", "event": event, "source": song.Source, "id": song.ID, "title": song.Title, "artist": song.Channel, "duration": song.Duration, "pos": pos, "summary": summary}, &reply)
-	if err != nil {
-		return err
-	}
-	if !reply.OK {
-		return errors.New(reply.Error)
-	}
-	return nil
-}
-
 func (d *discovery) position() float64 {
 	pos := d.elapsed
 	if !d.started.IsZero() {
@@ -102,33 +116,42 @@ func (d *discovery) position() float64 {
 	return min(pos, d.song.Duration)
 }
 
+// recordDiscovery tells Melisma what happened to the song playing: like, skip, choose
+// (you chose something else) or complete.
 func (p *player) recordDiscovery(event string) {
 	d := p.discovery()
 	if d == nil || !d.playing || p.engine == nil || !p.engine.streamLearning {
 		return
 	}
 	pos := d.position()
-	if event == "complete" && d.song.Duration > 0 {
-		pos = d.song.Duration
-	}
-	if err := p.engine.streamEvent(d.song, event, pos, nil); err != nil {
-		p.notice = "Melisma couldn't save stream feedback: " + err.Error()
+	switch event {
+	case "like":
+		p.engine.tell("like", "path", ref(d.song.ID), "pos", pos)
+	case "complete":
+		p.engine.tell("finished")
+	default:
+		p.engine.tell(event, "pos", pos)
 	}
 }
 
+// learnStream measures the playing song from its own stream (no extra download) and
+// then tells Melisma it's playing. A song you chose yourself is where Melisma carries on from.
 func (p *player) learnStream(d *discovery) {
 	e := p.engine
 	if e == nil || !e.streamLearning || d.sample == nil {
 		return
 	}
-	p.recordDiscovery("play")
 	e.streamJobs.Add(1)
 	go func(song remoteSong, sample *streamSample, done <-chan struct{}) {
 		defer e.streamJobs.Done()
 		summary, err := sample.analyze(done)
 		if err == nil {
-			err = e.streamEvent(song, "features", 0, summary)
+			err = e.measure(song, summary)
 		}
+		if song.chosen {
+			e.tell("from", "path", ref(song.ID))
+		}
+		e.tell("played", "path", ref(song.ID))
 		if err != nil {
 			select {
 			case d.learningErrors <- err:

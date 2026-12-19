@@ -8,6 +8,7 @@ instead of being rebuilt for every song. The worker exits when stdin closes.
 
 This file shares one namespace with providers.py and catalog.py: don't reuse their names.
 """
+import importlib.metadata
 import queue
 import shutil
 import threading
@@ -51,7 +52,7 @@ class Pool:
             self.idle.put(ydl)
 
 
-resolvers = Pool(2, lambda: yt_dlp.YoutubeDL(ydl_options(format=STREAM_FORMAT, noplaylist=True)))
+resolvers = Pool(3, lambda: yt_dlp.YoutubeDL(ydl_options(format=STREAM_FORMAT, noplaylist=True)))
 listers = Pool(2, lambda: yt_dlp.YoutubeDL(ydl_options(extract_flat="in_playlist")))
 
 
@@ -114,7 +115,13 @@ def main():
         catalog = True
     except ImportError:
         catalog = False
-    reply(dict(hello=True, ytdlp=yt_dlp is not None, catalog=catalog))
+    versions = {}
+    for name in ("yt-dlp", "ytmusicapi"):
+        try:
+            versions[name] = importlib.metadata.version(name)
+        except Exception:
+            pass
+    reply(dict(hello=True, ytdlp=yt_dlp is not None, catalog=catalog, versions=versions))
     with ThreadPoolExecutor(max_workers=6) as pool:
         for line in sys.stdin:
             try:
