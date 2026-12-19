@@ -3,13 +3,13 @@ package app
 import (
 	"context"
 	"elsewhere/internal/audio"
+	"elsewhere/internal/youtube"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/url"
 	"os/exec"
-	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -123,21 +123,11 @@ func discoveryAlbum(s remoteSong) *album {
 	return a
 }
 
-var videoID = regexp.MustCompile("^[a-zA-Z0-9_-]{11}$")
-
-func ytCommand(ctx context.Context, args ...string) *exec.Cmd {
-	flags := []string{"--ignore-config", "--no-progress", "--socket-timeout", "12", "--retries", "1", "--extractor-retries", "1"}
-	if _, err := exec.LookPath("node"); err == nil {
-		flags = append(flags, "--js-runtimes", "node")
-	}
-	return exec.CommandContext(ctx, "yt-dlp", append(flags, args...)...)
-}
-
 func lookupSongs(ctx context.Context, source string, n int) []remoteSong {
 	var rows []remoteSong
-	err := youtube.call(ctx, map[string]any{"op": "lookup", "url": source, "limit": n}, &rows)
-	if errors.Is(err, errNoWorker) {
-		out, _ := ytCommand(ctx, "--flat-playlist", "--playlist-end", fmt.Sprint(n), "-j", "--", source).Output()
+	err := youtube.Call(ctx, map[string]any{"op": "lookup", "url": source, "limit": n}, &rows)
+	if errors.Is(err, youtube.ErrNoWorker) {
+		out, _ := youtube.Command(ctx, "--flat-playlist", "--playlist-end", fmt.Sprint(n), "-j", "--", source).Output()
 		for _, line := range strings.Split(string(out), "\n") {
 			var s remoteSong
 			if json.Unmarshal([]byte(line), &s) == nil {
@@ -147,7 +137,7 @@ func lookupSongs(ctx context.Context, source string, n int) []remoteSong {
 	}
 	var songs []remoteSong
 	for _, s := range rows {
-		if !videoID.MatchString(s.ID) {
+		if !youtube.VideoID.MatchString(s.ID) {
 			continue
 		}
 		clean := func(v string) string {
@@ -203,7 +193,7 @@ func (d *discovery) control(key string, value any) {
 }
 
 func (d *discovery) follow(id string) {
-	if !videoID.MatchString(id) {
+	if !youtube.VideoID.MatchString(id) {
 		return
 	}
 	if d.cancelLookup != nil {
@@ -274,7 +264,7 @@ func (p *player) tickDiscovery(d *discovery) {
 	if d.pending == nil && len(d.lineup) > 0 && d.favourite == "" {
 		ch := make(chan remoteSong, 1)
 		ch <- d.lineup[0]
-		prefetchStream(d.lineup[0].ID)
+		youtube.Prefetch(d.lineup[0].ID)
 		d.bufferedID = d.lineup[0].ID
 		d.lineup = d.lineup[1:]
 		d.pending = ch
@@ -307,7 +297,7 @@ func (p *player) tickDiscovery(d *discovery) {
 			defer cancel()
 			song := related(ctx, seed, id, seen)
 			if song.ID != "" {
-				prefetchStream(song.ID) // resolve the link while this song plays
+				youtube.Prefetch(song.ID) // resolve the link while this song plays
 			}
 			ch <- song
 		}()
@@ -360,19 +350,19 @@ func streamSong(parent context.Context, m *mpvPlayer, id string, events chan<- s
 		case <-ctx.Done():
 		}
 	}()
-	stream, err := resolveStream(ctx, id)
-	if err != nil || stream.usable(ctx) != nil {
+	stream, err := youtube.Resolve(ctx, id)
+	if err != nil || stream.Usable(ctx) != nil {
 		return
 	}
 	entry, ended, err := m.load(ctx, stream)
 	if err != nil {
-		forgetStream(id)
+		youtube.Forget(id)
 		return
 	}
 	if sample != nil {
 		go func() {
 			defer sample.finish()
-			fetchHead(ctx, stream, streamSampleLimit, sample)
+			youtube.FetchHead(ctx, stream, streamSampleLimit, sample)
 		}()
 	}
 	for {
@@ -386,7 +376,7 @@ func streamSong(parent context.Context, m *mpvPlayer, id string, events chan<- s
 			case "eof":
 				outcome = "complete"
 			case "error":
-				forgetStream(id) // the link may have expired
+				youtube.Forget(id) // the link may have expired
 			}
 			return
 		case <-ctx.Done():

@@ -230,6 +230,7 @@ internal/covers/       online album-art lookup (MusicBrainz, Cover Art Archive)
 internal/lyrics/       .lrc files and LRCLIB
 internal/kitty/        Kitty graphics protocol for native cover images
 internal/melisma/      finds the Melisma engine and its log files
+internal/youtube/      YouTube Music: the ytmusicapi/yt-dlp worker, stream links and samples
 internal/update/       `elsewhere update`, the self-updater
 internal/friendshare/  the friends service's API, storage and server
 internal/console/      Windows console setup and shutdown signals

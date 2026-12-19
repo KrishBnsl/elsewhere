@@ -1,4 +1,7 @@
-package app
+// Package youtube is everything Elsewhere knows about YouTube Music: one Python worker
+// (ytmusicapi and yt-dlp) for listings and stream links, a cache of links, and ranged
+// reads of the audio. The rest of the player sees songs, video IDs and links.
+package youtube
 
 import (
 	"bufio"
@@ -11,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +22,12 @@ import (
 
 //go:embed worker.py
 var workerScript string
+
+//go:embed catalog.py
+var catalogScript string
+
+//go:embed providers.py
+var providersScript string
 
 // One Python process serves every YouTube request for the whole session: catalog
 // pages, related mixes and stream URLs. Starting yt-dlp or ytmusicapi costs seconds,
@@ -46,10 +56,10 @@ type workerReply struct {
 	Result json.RawMessage `json:"result"`
 }
 
-var youtube = &ytWorker{}
+var worker = &ytWorker{}
 
-// errNoWorker means the request should use the yt-dlp command instead.
-var errNoWorker = errors.New("YouTube worker unavailable")
+// ErrNoWorker means the request should use the yt-dlp command instead.
+var ErrNoWorker = errors.New("YouTube worker unavailable")
 
 func workerCommand() (*exec.Cmd, error) {
 	script := providersScript + "\n" + catalogScript + "\n" + workerScript
@@ -165,7 +175,7 @@ func (w *ytWorker) call(ctx context.Context, request map[string]any, out any) er
 	err := w.err
 	w.mu.Unlock()
 	if ready == nil {
-		return fmt.Errorf("%w: %v", errNoWorker, err)
+		return fmt.Errorf("%w: %v", ErrNoWorker, err)
 	}
 	select {
 	case <-ready:
@@ -176,12 +186,12 @@ func (w *ytWorker) call(ctx context.Context, request map[string]any, out any) er
 	if w.ready != ready || w.in == nil {
 		err := w.err
 		w.mu.Unlock()
-		return fmt.Errorf("%w: %v", errNoWorker, err)
+		return fmt.Errorf("%w: %v", ErrNoWorker, err)
 	}
 	op, _ := request["op"].(string)
 	if (op == "resolve" || op == "lookup") && !w.hello.YTDLP {
 		w.mu.Unlock()
-		return fmt.Errorf("%w: yt_dlp module missing", errNoWorker)
+		return fmt.Errorf("%w: yt_dlp module missing", ErrNoWorker)
 	}
 	if op == "catalog" && !w.hello.Catalog {
 		w.mu.Unlock()
@@ -227,8 +237,8 @@ func (w *ytWorker) warm() {
 	w.mu.Unlock()
 }
 
-// streamURL is a signed, short-lived audio link. It never touches disk.
-type streamURL struct {
+// Stream is a signed, short-lived audio link. It never touches disk.
+type Stream struct {
 	URL      string            `json:"url"`
 	Headers  map[string]string `json:"headers"`
 	Duration float64           `json:"duration"`
@@ -236,9 +246,9 @@ type streamURL struct {
 	AvailableAt float64 `json:"available_at"`
 }
 
-// usable waits until YouTube accepts the link. A prefetched link is usually ready.
+// Usable waits until YouTube accepts the link. A prefetched link is usually ready.
 // The advertised time is conservative, so a one-byte probe checks earlier.
-func (s streamURL) usable(ctx context.Context) error {
+func (s Stream) Usable(ctx context.Context) error {
 	until := time.UnixMilli(int64(s.AvailableAt * 1000))
 	if s.AvailableAt <= 0 || !time.Now().Before(until) {
 		return nil
@@ -259,7 +269,7 @@ func (s streamURL) usable(ctx context.Context) error {
 	return nil
 }
 
-func (s streamURL) accepts(ctx context.Context) bool {
+func (s Stream) accepts(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", s.URL, nil)
@@ -281,7 +291,7 @@ func (s streamURL) accepts(ctx context.Context) bool {
 
 type resolveJob struct {
 	done    chan struct{}
-	stream  streamURL
+	stream  Stream
 	err     error
 	started time.Time
 }
@@ -294,10 +304,10 @@ var resolves = struct {
 	jobs map[string]*resolveJob
 }{jobs: map[string]*resolveJob{}}
 
-// prefetchStream starts finding the audio link for id in the background, so the
+// prefetch starts finding the audio link for id in the background, so the
 // song can start as soon as it's chosen.
-func prefetchStream(id string) *resolveJob {
-	if !videoID.MatchString(id) {
+func prefetch(id string) *resolveJob {
+	if !VideoID.MatchString(id) {
 		job := &resolveJob{done: make(chan struct{}), err: errors.New("invalid video")}
 		close(job.done)
 		return job
@@ -331,18 +341,18 @@ func prefetchStream(id string) *resolveJob {
 	return job
 }
 
-func resolveStream(ctx context.Context, id string) (streamURL, error) {
-	job := prefetchStream(id)
+func Resolve(ctx context.Context, id string) (Stream, error) {
+	job := prefetch(id)
 	select {
 	case <-job.done:
 		return job.stream, job.err
 	case <-ctx.Done():
-		return streamURL{}, ctx.Err()
+		return Stream{}, ctx.Err()
 	}
 }
 
-// forgetStream drops a link that failed to play, so the next try asks again.
-func forgetStream(id string) {
+// Forget drops a link that failed to play, so the next try asks again.
+func Forget(id string) {
 	resolves.Lock()
 	delete(resolves.jobs, id)
 	resolves.Unlock()
@@ -350,19 +360,19 @@ func forgetStream(id string) {
 
 const streamFormat = "ba[ext=m4a][protocol=https]/ba[protocol=https]"
 
-func resolveNow(ctx context.Context, id string) (streamURL, error) {
-	var s streamURL
-	err := youtube.call(ctx, map[string]any{"op": "resolve", "video": id}, &s)
-	if errors.Is(err, errNoWorker) {
+func resolveNow(ctx context.Context, id string) (Stream, error) {
+	var s Stream
+	err := worker.call(ctx, map[string]any{"op": "resolve", "video": id}, &s)
+	if errors.Is(err, ErrNoWorker) {
 		var info struct {
-			streamURL
+			Stream
 			HTTPHeaders map[string]string `json:"http_headers"`
 		}
 		var out []byte
-		if out, err = ytCommand(ctx, "--no-playlist", "-f", streamFormat, "-j", "--", "https://music.youtube.com/watch?v="+id).Output(); err == nil {
+		if out, err = Command(ctx, "--no-playlist", "-f", streamFormat, "-j", "--", "https://music.youtube.com/watch?v="+id).Output(); err == nil {
 			err = json.Unmarshal(out, &info)
 		}
-		s = info.streamURL
+		s = info.Stream
 		if s.Headers == nil {
 			s.Headers = info.HTTPHeaders
 		}
@@ -376,9 +386,9 @@ func resolveNow(ctx context.Context, id string) (streamURL, error) {
 // Reused connections to YouTube's media servers for samples and previews.
 var mediaClient = &http.Client{Timeout: 40 * time.Second}
 
-// fetchHead reads up to limit bytes from the start of a stream into w.
-func fetchHead(ctx context.Context, s streamURL, limit int64, w io.Writer) error {
-	if err := s.usable(ctx); err != nil {
+// FetchHead reads up to limit bytes from the start of a stream into w.
+func FetchHead(ctx context.Context, s Stream, limit int64, w io.Writer) error {
+	if err := s.Usable(ctx); err != nil {
 		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", s.URL, nil)
@@ -399,4 +409,27 @@ func fetchHead(ctx context.Context, s streamURL, limit int64, w io.Writer) error
 	}
 	_, err = io.Copy(w, io.LimitReader(res.Body, limit))
 	return err
+}
+
+// Call sends one request to the worker and decodes its result into out.
+func Call(ctx context.Context, request map[string]any, out any) error {
+	return worker.call(ctx, request, out)
+}
+
+// Warm starts the worker early so the first song doesn't pay for it.
+func Warm() { worker.warm() }
+
+// Prefetch starts finding id's audio link in the background.
+func Prefetch(id string) { prefetch(id) }
+
+// VideoID matches a YouTube video ID.
+var VideoID = regexp.MustCompile("^[a-zA-Z0-9_-]{11}$")
+
+// Command runs yt-dlp with Elsewhere's flags, for when the worker isn't available.
+func Command(ctx context.Context, args ...string) *exec.Cmd {
+	flags := []string{"--ignore-config", "--no-progress", "--socket-timeout", "12", "--retries", "1", "--extractor-retries", "1"}
+	if _, err := exec.LookPath("node"); err == nil {
+		flags = append(flags, "--js-runtimes", "node")
+	}
+	return exec.CommandContext(ctx, "yt-dlp", append(flags, args...)...)
 }

@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location("providers", Path(__file__).resolve().parents[1]/"internal/app/providers.py")
+spec = importlib.util.spec_from_file_location("providers", Path(__file__).resolve().parents[1]/"internal/youtube/providers.py")
 providers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(providers)
 
