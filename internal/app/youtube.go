@@ -44,6 +44,7 @@ type discovery struct {
 	favourite            string
 	mpv                  *mpvPlayer
 	pending              <-chan remoteSong
+	upNext               *remoteSong // the next song, once chosen (pending stays set)
 	events               <-chan string
 	cancel, cancelLookup context.CancelFunc
 	playing              bool
@@ -183,6 +184,9 @@ func related(ctx context.Context, seed enginePick, id string, seen map[string]bo
 	return song
 }
 
+// Songs longer than this are mixes or compilations, not songs to play next.
+const maxSongSeconds = 720
+
 // Songs measured per song played, at most: each costs a YouTube link lookup and 1 MiB.
 // Measured songs are kept, so as radio lists repeat, fewer need measuring.
 const measureBudget = 12
@@ -247,7 +251,7 @@ func pickNext(songs []remoteSong, id, title string, seen map[string]bool, ch cho
 }
 
 func eligible(s remoteSong, id, title string, seen map[string]bool) bool {
-	return s.ID != id && !seen[s.ID] && s.Duration >= 60 && s.Duration <= 720 && !strings.EqualFold(s.Title, title)
+	return s.ID != id && !seen[s.ID] && s.Duration >= 60 && s.Duration <= maxSongSeconds && !strings.EqualFold(s.Title, title)
 }
 
 func selectRelated(songs []remoteSong, id, title, reason string, seen map[string]bool) remoteSong {
@@ -276,7 +280,20 @@ func (d *discovery) follow(id string) {
 		d.cancelLookup()
 	}
 	d.pending = nil
+	d.upNext = nil
 	d.favourite = id
+}
+
+// peekNext takes the next song as soon as it's chosen, so it can be shown before it plays.
+func (d *discovery) peekNext() {
+	if d.upNext != nil || d.pending == nil {
+		return
+	}
+	select {
+	case song := <-d.pending:
+		d.upNext = &song
+	default:
+	}
 }
 
 func (d *discovery) skip() {
@@ -388,11 +405,13 @@ func (p *player) tickDiscovery(d *discovery) {
 			ch <- song
 		}()
 	}
-	if d.events != nil || p.live.paused {
+	d.peekNext()
+	if d.events != nil || p.live.paused || d.upNext == nil {
 		return
 	}
-	select {
-	case song := <-d.pending:
+	{
+		song := *d.upNext
+		d.upNext = nil
 		d.bufferedID = ""
 		d.pending = nil
 		if song.ID == "" {
@@ -414,7 +433,6 @@ func (p *player) tickDiscovery(d *discovery) {
 		d.done = make(chan struct{})
 		d.sample = &streamSample{ready: make(chan struct{})}
 		go streamSong(ctx, d.mpv, song.ID, events, d.sample, d.done)
-	default:
 	}
 }
 

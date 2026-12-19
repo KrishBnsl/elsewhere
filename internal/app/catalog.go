@@ -224,7 +224,23 @@ func fetchCatalog(ctx context.Context, mode, key string, seeds []enginePick) ([]
 		queries = append(queries, map[string]any{"source": s.Source, "artist": s.Title == "" && s.Artist != "", "query": strings.TrimSpace(s.Artist + " " + s.Title), "learned": len(s.Why) > 0 && (s.Why[0] == "Based on your listening" || s.Why[0] == "From imported history" || s.Why[0] == "From your saved music")})
 	}
 	input, _ := json.Marshal(map[string]any{"mode": mode, "key": key, "seeds": queries})
-	return runCatalog(ctx, input)
+	rows, err := runCatalog(ctx, input)
+	if mode == "home" {
+		rows = playableHome(rows)
+	}
+	return rows, err
+}
+
+// playableHome leaves hour-long compilations out of For You; albums and playlists stay.
+func playableHome(rows []remoteSong) []remoteSong {
+	var out []remoteSong
+	for _, s := range rows {
+		if s.Kind == "song" && s.Duration > maxSongSeconds {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 func runCatalog(ctx context.Context, input []byte) ([]remoteSong, error) {

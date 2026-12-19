@@ -137,6 +137,18 @@ func (p *player) catalogFrame(w, h int) []string {
 	}
 	put(h-5, seg{"  " + note, muted})
 	put(h-4, seg{strings.Repeat(th.box.h, w), border})
+	if d := p.discovery(); d != nil && d.playing {
+		switch {
+		case d.upNext != nil && d.upNext.ID != "":
+			next := d.upNext.Title + " — " + d.upNext.Channel
+			if d.upNext.reason != "" {
+				next += " · " + d.upNext.reason
+			}
+			put(h-4, seg{"  Next  ", accent}, seg{fit(next, max(0, w-10)) + " ", dim})
+		case d.pending != nil:
+			put(h-4, seg{"  Next  ", accent}, seg{"finding the next song…", dim})
+		}
+	}
 	if d := p.discovery(); d != nil {
 		label := "▶"
 		if p.live.paused {
