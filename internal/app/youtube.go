@@ -355,9 +355,7 @@ func (p *player) tickDiscovery(d *discovery) {
 	}
 	if d.pending == nil && len(d.lineup) > 0 && d.favourite == "" {
 		ch := make(chan remoteSong, 1)
-		chosen := d.lineup[0]
-		chosen.chosen = true
-		ch <- chosen
+		ch <- d.lineup[0]
 		youtube.Prefetch(d.lineup[0].ID)
 		d.bufferedID = d.lineup[0].ID
 		d.lineup = d.lineup[1:]

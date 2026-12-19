@@ -95,3 +95,20 @@ func TestPreviewsWaitWhileTheNextSongIsChosen(t *testing.T) {
 	}
 	a.interrupt()
 }
+
+func TestOnlyThePickedSongIsYourChoice(t *testing.T) {
+	songs := []remoteSong{{ID: "aaaaaaaaaa1", Kind: "song"}, {ID: "bbbbbbbbbb2", Kind: "song"}, {ID: "ccccccccccc", Kind: "song"}}
+	lineup := lineupFor(catalogPage{mode: "album", items: songs, index: 0})
+	if !lineup[0].chosen || lineup[1].chosen || lineup[2].chosen {
+		t.Fatalf("only the song you picked is where Melisma carries on from: %+v", lineup)
+	}
+	// Songs that follow in an album play without being taken as your choice.
+	d := &discovery{lineup: lineup[1:], seen: map[string]bool{}}
+	p := &player{online: newCatalog(t.TempDir()), live: &liveRadio{ctx: t.Context(), discovery: d}}
+	p.live.paused = true // stop before starting playback
+	p.tickDiscovery(d)
+	d.peekNext()
+	if d.upNext == nil || d.upNext.chosen {
+		t.Fatalf("the album's next song isn't your choice: %+v", d.upNext)
+	}
+}

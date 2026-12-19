@@ -555,6 +555,7 @@ func lineupFor(page catalogPage) []remoteSong {
 	for _, s := range page.items[page.index:] {
 		if s.Kind == "song" {
 			s.reason = page.title
+			s.chosen = len(lineup) == 0 // the song you picked; the rest just follow
 			lineup = append(lineup, s)
 		}
 		if page.mode != "album" && page.mode != "playlist" {
