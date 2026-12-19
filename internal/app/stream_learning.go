@@ -105,18 +105,6 @@ func inspectContext(parent context.Context, data []byte) (json.RawMessage, error
 	return result.Summary, nil
 }
 
-func (e *engine) streamEvent(song remoteSong, event string, pos float64, summary json.RawMessage) error {
-	var reply engineReply
-	err := e.call(map[string]any{"op": "stream", "event": event, "source": song.Source, "id": song.ID, "title": song.Title, "artist": song.Channel, "duration": song.Duration, "pos": pos, "summary": summary}, &reply)
-	if err != nil {
-		return err
-	}
-	if !reply.OK {
-		return errors.New(reply.Error)
-	}
-	return nil
-}
-
 func (d *discovery) position() float64 {
 	pos := d.elapsed
 	if !d.started.IsZero() {
@@ -128,33 +116,42 @@ func (d *discovery) position() float64 {
 	return min(pos, d.song.Duration)
 }
 
+// recordDiscovery tells Melisma what happened to the song playing: like, skip, choose
+// (you chose something else) or complete.
 func (p *player) recordDiscovery(event string) {
 	d := p.discovery()
 	if d == nil || !d.playing || p.engine == nil || !p.engine.streamLearning {
 		return
 	}
 	pos := d.position()
-	if event == "complete" && d.song.Duration > 0 {
-		pos = d.song.Duration
-	}
-	if err := p.engine.streamEvent(d.song, event, pos, nil); err != nil {
-		p.notice = "Melisma couldn't save stream feedback: " + err.Error()
+	switch event {
+	case "like":
+		p.engine.tell("like", "path", ref(d.song.ID), "pos", pos)
+	case "complete":
+		p.engine.tell("finished")
+	default:
+		p.engine.tell(event, "pos", pos)
 	}
 }
 
+// learnStream measures the playing song from its own stream (no extra download) and
+// then tells Melisma it's playing. A song you chose yourself is where Melisma carries on from.
 func (p *player) learnStream(d *discovery) {
 	e := p.engine
 	if e == nil || !e.streamLearning || d.sample == nil {
 		return
 	}
-	p.recordDiscovery("play")
 	e.streamJobs.Add(1)
 	go func(song remoteSong, sample *streamSample, done <-chan struct{}) {
 		defer e.streamJobs.Done()
 		summary, err := sample.analyze(done)
 		if err == nil {
-			err = e.streamEvent(song, "features", 0, summary)
+			err = e.measure(song, summary)
 		}
+		if song.chosen {
+			e.tell("from", "path", ref(song.ID))
+		}
+		e.tell("played", "path", ref(song.ID))
 		if err != nil {
 			select {
 			case d.learningErrors <- err:

@@ -26,7 +26,7 @@ func TestDiscoveryLive(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	song := related(ctx, enginePick{Artist: "Kevin MacLeod", Title: "Monkeys Spinning Monkeys"}, "", map[string]bool{})
+	song := related(ctx, enginePick{Artist: "Kevin MacLeod", Title: "Monkeys Spinning Monkeys"}, "", map[string]bool{}, nil)
 	if song.ID == "" {
 		t.Fatal("no related song")
 	}
@@ -83,18 +83,19 @@ func verifyStreamLearning(t *testing.T, song remoteSong, summary []byte) {
 		if !e.streamLearning {
 			t.Fatal("stream learning unavailable")
 		}
-		for _, kind := range []string{"play", "like", "features", "complete"} {
-			if err := e.streamEvent(song, kind, song.Duration, summary); err != nil {
-				t.Fatal(err)
-			}
+		if err := e.measure(song, summary); err != nil {
+			t.Fatal(err)
 		}
+		e.tell("played", "path", ref(song.ID))
+		e.tell("like", "path", ref(song.ID))
+		e.tell("finished")
 	}()
 	e, err = launchEngine()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer e.close(0)
-	if paths, err := e.library(); err != nil || len(paths) != 3 || e.tracks != 4 {
+	if paths, err := e.library(); err != nil || len(paths) != 4 || !paths[ref(song.ID)] || e.tracks != 4 {
 		t.Fatalf("wrong library: %v %v %d", paths, err, e.tracks)
 	}
 	reply, err := e.request(map[string]any{"op": "profile"})

@@ -24,6 +24,7 @@ type remoteSong struct {
 	Kind, Note         string
 	Duration           float64
 	reason             string
+	chosen             bool // you chose it (Melisma carries on from it)
 }
 type discovery struct {
 	bufferedID           string
@@ -156,7 +157,7 @@ func lookupSongs(ctx context.Context, source string, n int) []remoteSong {
 	return songs
 }
 
-func related(ctx context.Context, seed enginePick, id string, seen map[string]bool) remoteSong {
+func related(ctx context.Context, seed enginePick, id string, seen map[string]bool, ch chooser) remoteSong {
 	reason := "Related to your selection"
 	if id == "" {
 		q := strings.TrimSpace(seed.Artist + " " + seed.Title)
@@ -171,12 +172,87 @@ func related(ctx context.Context, seed enginePick, id string, seen map[string]bo
 		reason = "Inspired by " + q
 	}
 	songs := lookupSongs(ctx, "https://music.youtube.com/watch?v="+id+"&list=RDAMVM"+id, 35)
-	return selectRelated(songs, id, seed.Title, reason, seen)
+	if ch == nil {
+		return selectRelated(songs, id, seed.Title, reason, seen)
+	}
+	sample := func(s remoteSong) (json.RawMessage, error) { return sampleSummary(ctx, s) }
+	song := pickNext(songs, id, seed.Title, seen, ch, sample, youtube.MeasureAllowed)
+	if song.reason == "" {
+		song.reason = reason
+	}
+	return song
+}
+
+// Songs measured per song played, at most: each costs a YouTube link lookup and 1 MiB.
+// Measured songs are kept, so as radio lists repeat, fewer need measuring.
+const measureBudget = 12
+
+// chooser is what pickNext needs from Melisma.
+type chooser interface {
+	rankRefs(refs []string) (map[string]engineRank, error)
+	measure(s remoteSong, summary json.RawMessage) error
+	pickFrom(refs []string) (enginePick, error)
+}
+
+// pickNext chooses the song after id from its YouTube radio list: Melisma picks among
+// the songs it has measured, after measuring some it hasn't (while YouTube allows it).
+// Without Melisma's choice it's YouTube's order.
+func pickNext(songs []remoteSong, id, title string, seen map[string]bool, ch chooser,
+	sample func(remoteSong) (json.RawMessage, error), allowed func() bool) remoteSong {
+	var cands []remoteSong
+	var refs []string
+	for _, s := range songs {
+		if eligible(s, id, title, seen) {
+			cands = append(cands, s)
+			refs = append(refs, ref(s.ID))
+		}
+	}
+	if len(cands) == 0 {
+		return remoteSong{}
+	}
+	fallback := cands[0]
+	fallback.Source = "youtube-radio"
+	if ch == nil {
+		return fallback
+	}
+	ranks, err := ch.rankRefs(refs)
+	if err != nil {
+		return fallback
+	}
+	tries := 0
+	for _, s := range cands {
+		if ranks[ref(s.ID)].Measured {
+			continue
+		}
+		if tries >= measureBudget || !allowed() {
+			break
+		}
+		tries++
+		if summary, err := sample(s); err == nil {
+			ch.measure(s, summary)
+		}
+	}
+	pick, err := ch.pickFrom(refs)
+	if err != nil {
+		return fallback
+	}
+	for _, s := range cands {
+		if ref(s.ID) == pick.Path {
+			s.Source = "melisma"
+			s.reason = strings.Join(pick.Why, " · ")
+			return s
+		}
+	}
+	return fallback
+}
+
+func eligible(s remoteSong, id, title string, seen map[string]bool) bool {
+	return s.ID != id && !seen[s.ID] && s.Duration >= 60 && s.Duration <= 720 && !strings.EqualFold(s.Title, title)
 }
 
 func selectRelated(songs []remoteSong, id, title, reason string, seen map[string]bool) remoteSong {
 	for _, s := range songs {
-		if s.ID == id || seen[s.ID] || s.Duration < 60 || s.Duration > 720 || strings.EqualFold(s.Title, title) {
+		if !eligible(s, id, title, seen) {
 			continue
 		}
 		s.reason = reason
@@ -263,7 +339,9 @@ func (p *player) tickDiscovery(d *discovery) {
 	}
 	if d.pending == nil && len(d.lineup) > 0 && d.favourite == "" {
 		ch := make(chan remoteSong, 1)
-		ch <- d.lineup[0]
+		chosen := d.lineup[0]
+		chosen.chosen = true
+		ch <- chosen
 		youtube.Prefetch(d.lineup[0].ID)
 		d.bufferedID = d.lineup[0].ID
 		d.lineup = d.lineup[1:]
@@ -288,14 +366,22 @@ func (p *player) tickDiscovery(d *discovery) {
 		}
 		ch := make(chan remoteSong, 1)
 		d.pending = ch
-		ctx, cancel := context.WithTimeout(p.live.ctx, 45*time.Second)
+		// Measuring the radio list takes a while (one at a time); the song playing is longer.
+		ctx, cancel := context.WithTimeout(p.live.ctx, 150*time.Second)
 		id := d.favourite
+		if id == "" && p.online != nil {
+			id = d.song.ID // online, the next song comes from the radio of the one playing
+		}
 		d.favourite = ""
 		d.cancelLookup = cancel
 		seen := maps.Clone(d.seen)
+		var choose chooser
+		if p.engine != nil && p.engine.streamLearning {
+			choose = p.engine
+		}
 		go func() {
 			defer cancel()
-			song := related(ctx, seed, id, seen)
+			song := related(ctx, seed, id, seen, choose)
 			if song.ID != "" {
 				youtube.Prefetch(song.ID) // resolve the link while this song plays
 			}

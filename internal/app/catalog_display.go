@@ -54,6 +54,8 @@ func (p *player) catalogFrame(w, h int) []string {
 	page := c.page
 	if c.editing {
 		put(1, seg{"  / ", accent}, seg{inputTail(c.input, w-6), amber})
+	} else if c.command {
+		put(1, seg{"  : ", accent}, seg{inputTail(c.input, w-6), amber})
 	} else {
 		rows[1] = spread(w, base, []seg{{"  " + page.title, bold + amber}}, []seg{{"/  Search  ", accent}}) + reset
 	}
@@ -142,7 +144,7 @@ func (p *player) catalogFrame(w, h int) []string {
 		} else if !d.playing {
 			label = "…"
 		}
-		rows[h-3] = spread(w, base, []seg{{"  " + label + "  ", accent}, {fit(d.song.Title, w/2), bold}, {"  " + fit(d.song.Channel, max(0, w/2-20)), dim}}, []seg{{fmt.Sprintf("%d%%  ", p.volume), amber}}) + reset
+		rows[h-3] = spread(w, base, []seg{{"  " + label + "  ", accent}, {fit(d.song.Title, w/2), bold}, {"  " + fit(strings.TrimSuffix(d.song.Channel+" · "+d.song.reason, " · "), max(0, w/2-20)), dim}}, []seg{{fmt.Sprintf("%d%%  ", p.volume), amber}}) + reset
 		if p.notice != "" {
 			put(h-2, seg{"  " + p.notice, accent})
 		} else {
@@ -155,7 +157,10 @@ func (p *player) catalogFrame(w, h int) []string {
 	}
 	hints := []string{"/", "Search", "P", "Taste", "Esc", "Back", "Q", "Quit"}
 	if p.discovery() != nil {
-		hints = []string{"Space", "Pause", ">", "Skip", "*", "Like", "X", "Stop", "/", "Search", "±", "Volume", "Q", "Quit"}
+		hints = []string{"Space", "Pause", ">", "Skip", "*", "Like", "F/B", "Further/Back", "S", "Surprise", "D", "Never", ":", "Mode", "X", "Stop", "Q", "Quit"}
+	}
+	if c.command {
+		hints = []string{"Enter", "Steer", "Esc", "Cancel"}
 	}
 	if c.editing {
 		hints = []string{"Tab", "Category", "Enter", "Search", "Esc", "Cancel"}

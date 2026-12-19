@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -55,23 +54,23 @@ type enginePick struct {
 }
 
 type engineReply struct {
-	Online         bool
-	StreamLearning bool            `json:"stream_learning"`
-	DurationMS     int64           `json:"duration_ms"`
-	Taste          json.RawMessage `json:"taste"`
-	Hash           string          `json:"hash"`
-	OK             bool            `json:"ok"`
-	Error          string          `json:"error"`
-	Message        string          `json:"message"`
-	Known          bool            `json:"known"`
-	User           string          `json:"user"`
-	Tracks         int             `json:"tracks"`
-	Mode           string          `json:"mode"`
-	Explore        *float64        `json:"exploration"`
-	Songs          []enginePick    `json:"songs"`
-	Paths          []string        `json:"paths"`
-	Lines          []string        `json:"lines"`
-	Added          int             `json:"added"`
+	Protocol   int             `json:"protocol"`
+	Ranks      []engineRank    `json:"ranks"`
+	DurationMS int64           `json:"duration_ms"`
+	Taste      json.RawMessage `json:"taste"`
+	Hash       string          `json:"hash"`
+	OK         bool            `json:"ok"`
+	Error      string          `json:"error"`
+	Message    string          `json:"message"`
+	Known      bool            `json:"known"`
+	User       string          `json:"user"`
+	Tracks     int             `json:"tracks"`
+	Mode       string          `json:"mode"`
+	Explore    *float64        `json:"exploration"`
+	Songs      []enginePick    `json:"songs"`
+	Paths      []string        `json:"paths"`
+	Lines      []string        `json:"lines"`
+	Added      int             `json:"added"`
 }
 
 type engineStart struct {
@@ -97,9 +96,6 @@ func launchMode(online bool) (*engine, error) {
 		return nil, err
 	}
 	cmd := exec.Command(path, "engine")
-	if online {
-		cmd.Env = append(os.Environ(), "ELSEWHERE_ONLINE=1")
-	}
 	if f := melisma.LogFile("engine.log"); f != nil {
 		cmd.Stderr = f
 	}
@@ -122,12 +118,13 @@ func launchMode(online bool) (*engine, error) {
 		e.kill()
 		return nil, err
 	}
-	if online && !hello.Online {
+	if online && hello.Protocol < 2 {
 		e.close(0)
-		return nil, errors.New("install the online build of dhunn")
+		return nil, errors.New("update dhunn: online mode needs engine protocol 2")
 	}
 	e.user, e.tracks = hello.User, hello.Tracks
-	e.streamLearning = hello.StreamLearning
+	// Protocol 2 engines take songs Elsewhere measured from streams.
+	e.streamLearning = hello.Protocol >= 2
 	return e, nil
 }
 
@@ -217,6 +214,54 @@ func (e *engine) next() (enginePick, error) {
 func (e *engine) upcoming(n int) ([]enginePick, error) {
 	reply, err := e.request(map[string]any{"op": "upcoming", "n": n})
 	return reply.Songs, err
+}
+
+// engineRank is what the engine knows about one offered song.
+type engineRank struct {
+	Path     string   `json:"path"`
+	Measured bool     `json:"measured"`
+	Score    *float64 `json:"score"`
+}
+
+// ref is how Melisma knows a YouTube song.
+func ref(videoID string) string { return "yt:" + videoID }
+
+// measure gives Melisma a song Elsewhere analyzed from its stream (`dhunn inspect`'s summary).
+func (e *engine) measure(s remoteSong, summary json.RawMessage) error {
+	var artists []string
+	for _, a := range strings.Split(s.Channel, ", ") {
+		if a = strings.TrimSpace(a); a != "" {
+			artists = append(artists, a)
+		}
+	}
+	_, err := e.request(map[string]any{"op": "measure", "path": ref(s.ID), "title": s.Title,
+		"artists": artists, "duration": s.Duration, "summary": summary})
+	return err
+}
+
+// rankRefs asks which of these songs the engine has measured, and how well each fits now.
+func (e *engine) rankRefs(refs []string) (map[string]engineRank, error) {
+	reply, err := e.request(map[string]any{"op": "rank", "paths": refs})
+	out := map[string]engineRank{}
+	for _, r := range reply.Ranks {
+		out[r.Path] = r
+	}
+	return out, err
+}
+
+// pickFrom asks the engine to choose the next song among these.
+func (e *engine) pickFrom(refs []string) (enginePick, error) {
+	var pick enginePick
+	if err := e.call(map[string]any{"op": "next", "from": refs}, &pick); err != nil {
+		return pick, err
+	}
+	if !pick.OK {
+		return pick, errors.New(pick.Error)
+	}
+	if pick.Mode != "" {
+		e.mode, e.explore = pick.Mode, pick.Explore
+	}
+	return pick, nil
 }
 
 // steer sends like, dislike, further, back or surprise and returns what the engine says.

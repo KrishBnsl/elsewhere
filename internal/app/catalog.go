@@ -42,6 +42,7 @@ type catalog struct {
 	step, filter, rotation int
 	input                  string
 	editing, initialized   bool
+	command                bool // typing a `:` steering command
 	page                   catalogPage
 	back                   []catalogPage
 	pending                <-chan catalogResult
@@ -332,6 +333,19 @@ func (p *player) catalogKey(key string) bool {
 		}
 		return true
 	}
+	if c.command {
+		switch key {
+		case "\x1b":
+			c.command, c.input = false, ""
+		case "\r", "\n":
+			text := strings.TrimSpace(c.input)
+			c.command, c.input = false, ""
+			p.onlineCommand(text)
+		default:
+			editText(&c.input, key, 120)
+		}
+		return true
+	}
 	if c.editing {
 		switch key {
 		case "\x1b":
@@ -446,6 +460,20 @@ func (p *player) catalogKey(key string) bool {
 		if p.discovery() != nil {
 			p.toggleLike()
 		}
+	case "f", "F":
+		p.steerOnline("further")
+	case "b", "B":
+		p.steerOnline("back")
+	case "S":
+		p.steerOnline("surprise")
+	case "d", "D":
+		if d := p.discovery(); d != nil && p.steerOnline("dislike") {
+			d.skip() // never again: move on now
+		}
+	case ":":
+		if p.discovery() != nil {
+			c.command, c.input = true, ""
+		}
 	case "x", "X":
 		if p.discovery() != nil {
 			p.stopStation()
@@ -461,4 +489,54 @@ func (p *player) catalogKey(key string) bool {
 		}
 	}
 	return true
+}
+
+// steerOnline sends further, back, surprise or dislike about the song playing to Melisma.
+func (p *player) steerOnline(op string) bool {
+	d := p.discovery()
+	if d == nil {
+		return false
+	}
+	if p.engine == nil || !p.engine.streamLearning {
+		p.notice = "Steering needs Melisma · " + p.engineStatus()
+		return false
+	}
+	msg, err := p.engine.steer(op, ref(d.song.ID), d.position())
+	if err != nil {
+		p.notice = "Melisma · " + err.Error()
+		return false
+	}
+	p.notice = msg
+	return true
+}
+
+// onlineCommand runs a `:` command: drift, usual, new, surprise, toward NAME or vibe WORDS.
+func (p *player) onlineCommand(text string) {
+	word, rest, _ := strings.Cut(text, " ")
+	rest = strings.TrimSpace(rest)
+	if word == "surprise" {
+		p.steerOnline("surprise")
+		return
+	}
+	if p.engine == nil || !p.engine.streamLearning {
+		p.notice = "Steering needs Melisma · " + p.engineStatus()
+		return
+	}
+	var fields map[string]any
+	switch {
+	case word == "drift" || word == "usual" || word == "new":
+		fields = map[string]any{"mode": word}
+	case (word == "toward" || word == "to") && rest != "":
+		fields = map[string]any{"to": rest}
+	case word == "vibe" && rest != "":
+		fields = map[string]any{"vibe": rest}
+	default:
+		p.notice = "Try :drift, :usual, :new, :surprise, :toward NAME or :vibe WORDS"
+		return
+	}
+	if err := p.engine.setMode(fields); err != nil {
+		p.notice = "Melisma · " + err.Error()
+		return
+	}
+	p.notice = "Melisma · " + p.engine.mode
 }
