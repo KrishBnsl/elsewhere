@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/sha256"
 	"elsewhere/internal/audio"
 	"elsewhere/internal/console"
@@ -292,11 +293,27 @@ func Main() {
 	switch {
 	case len(os.Args) == 2 && os.Args[1] == "--version":
 		fmt.Println("Elsewhere " + version.Build)
+		if runtime.GOOS != "windows" {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			fmt.Println(youtube.Versions(ctx))
+			cancel()
+		}
 		return
 	case len(os.Args) >= 2 && os.Args[1] == "update":
 		switch {
 		case len(os.Args) == 2:
 			err = update.Run()
+			if runtime.GOOS != "windows" {
+				// YouTube changes often; a stale yt-dlp is the usual reason streams stop.
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				versions, ytErr := youtube.UpdateYtDlp(ctx)
+				cancel()
+				if ytErr != nil {
+					fmt.Fprintln(os.Stderr, "Elsewhere:", ytErr)
+				} else {
+					fmt.Println("Updated " + versions)
+				}
+			}
 		case len(os.Args) == 3 && (os.Args[2] == "--help" || os.Args[2] == "-h"):
 			fmt.Println("Usage: elsewhere update")
 			return

@@ -8,6 +8,7 @@ instead of being rebuilt for every song. The worker exits when stdin closes.
 
 This file shares one namespace with providers.py and catalog.py: don't reuse their names.
 """
+import importlib.metadata
 import queue
 import shutil
 import threading
@@ -114,7 +115,13 @@ def main():
         catalog = True
     except ImportError:
         catalog = False
-    reply(dict(hello=True, ytdlp=yt_dlp is not None, catalog=catalog))
+    versions = {}
+    for name in ("yt-dlp", "ytmusicapi"):
+        try:
+            versions[name] = importlib.metadata.version(name)
+        except Exception:
+            pass
+    reply(dict(hello=True, ytdlp=yt_dlp is not None, catalog=catalog, versions=versions))
     with ThreadPoolExecutor(max_workers=6) as pool:
         for line in sys.stdin:
             try:

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"elsewhere/internal/youtube"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -125,6 +126,9 @@ func (p *player) catalogFrame(w, h int) []string {
 			}
 			note += "   ·   " + s.Source + " / " + s.Note
 		}
+	}
+	if youtube.Stale() && c.message == "" {
+		note = "YouTube changed something · run elsewhere update"
 	}
 	if p.engine == nil && p.engineErr != "" && c.message == "" {
 		note = "Melisma · " + p.engineErr

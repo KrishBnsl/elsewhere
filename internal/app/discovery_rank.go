@@ -43,18 +43,10 @@ func (e *engine) rank(songs []remoteSong) (map[string]candidateScore, error) {
 // One bounded ranged request per candidate, held in memory. The link is shared
 // with playback, and only the DSP summary reaches dhunn.
 func preview(ctx context.Context, s remoteSong, e *engine) error {
-	if !youtube.VideoID.MatchString(s.ID) {
-		return errors.New("invalid video")
-	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	stream, err := youtube.Resolve(ctx, s.ID)
-	if err != nil {
-		return err
-	}
 	var head bytes.Buffer
-	if err = youtube.FetchHead(ctx, stream, streamSampleLimit, &head); err != nil {
-		youtube.Forget(s.ID)
+	if err := youtube.Sample(ctx, s.ID, streamSampleLimit, &head); err != nil {
 		return err
 	}
 	data := head.Bytes()

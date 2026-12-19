@@ -13,8 +13,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -44,9 +48,11 @@ type ytWorker struct {
 }
 
 type workerHello struct {
-	Hello   bool `json:"hello"`
-	YTDLP   bool `json:"ytdlp"`
-	Catalog bool `json:"catalog"`
+	// Versions of yt-dlp and ytmusicapi, by package name, when installed.
+	Versions map[string]string `json:"versions"`
+	Hello    bool              `json:"hello"`
+	YTDLP    bool              `json:"ytdlp"`
+	Catalog  bool              `json:"catalog"`
 }
 
 type workerReply struct {
@@ -61,15 +67,113 @@ var worker = &ytWorker{}
 // ErrNoWorker means the request should use the yt-dlp command instead.
 var ErrNoWorker = errors.New("YouTube worker unavailable")
 
-func workerCommand() (*exec.Cmd, error) {
+// ytmusicapi changes the shape of its results, so it's pinned; yt-dlp follows YouTube's
+// changes, so it's kept current.
+const ytmusicapiVersion = "1.12.4"
+
+// yt-dlp is checked for a newer version at most this often.
+const upgradeEvery = 24 * time.Hour
+
+// uvArgs runs script with ytmusicapi and yt-dlp, upgrading yt-dlp when the last check
+// was a day or more ago.
+func uvArgs(lastChecked, now time.Time, script string) []string {
+	args := []string{"run", "--quiet", "--no-config", "--no-project"}
+	if now.Sub(lastChecked) >= upgradeEvery {
+		args = append(args, "--upgrade-package", "yt-dlp")
+	}
+	return append(args, "--with", "ytmusicapi=="+ytmusicapiVersion, "--with", "yt-dlp[default]", "python", "-I", "-c", script)
+}
+
+// The time of the last yt-dlp upgrade check is kept in the cache folder.
+func checkedPath() string {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "Elsewhere", "yt-dlp-checked")
+}
+
+func lastChecked() time.Time {
+	data, err := os.ReadFile(checkedPath())
+	if err != nil {
+		return time.Time{}
+	}
+	secs, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	return time.Unix(secs, 0)
+}
+
+func markChecked() {
+	if path := checkedPath(); path != "" {
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		os.WriteFile(path, []byte(strconv.FormatInt(time.Now().Unix(), 10)), 0o644)
+	}
+}
+
+// workerCommand starts the worker, and says whether it will upgrade yt-dlp first.
+func workerCommand() (*exec.Cmd, bool, error) {
 	script := providersScript + "\n" + catalogScript + "\n" + workerScript
 	if _, err := exec.LookPath("uv"); err == nil {
-		return exec.Command("uv", "run", "--quiet", "--no-config", "--no-project", "--with", "ytmusicapi==1.12.4", "--with", "yt-dlp[default]", "python", "-I", "-c", script), nil
+		args := uvArgs(lastChecked(), time.Now(), script)
+		return exec.Command("uv", args...), slices.Contains(args, "--upgrade-package"), nil
 	}
 	if _, err := exec.LookPath("python3"); err == nil {
-		return exec.Command("python3", "-c", script), nil
+		return exec.Command("python3", "-c", script), false, nil
 	}
-	return nil, errors.New("Install uv or Python with ytmusicapi")
+	return nil, false, errors.New("Install uv or Python with ytmusicapi")
+}
+
+// versionLine says which yt-dlp and ytmusicapi the worker runs.
+func (h workerHello) versionLine() string {
+	v := h.Versions["yt-dlp"]
+	if v == "" {
+		return "yt-dlp not installed"
+	}
+	line := "yt-dlp " + v
+	if m := h.Versions["ytmusicapi"]; m != "" {
+		return line + ", ytmusicapi " + m
+	}
+	return line + ", ytmusicapi not installed"
+}
+
+// Versions starts the worker if needed and reports its yt-dlp and ytmusicapi versions.
+func Versions(ctx context.Context) string {
+	worker.mu.Lock()
+	worker.start()
+	ready := worker.ready
+	worker.mu.Unlock()
+	if ready != nil {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+		}
+	}
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	return worker.hello.versionLine()
+}
+
+const versionScript = "import importlib.metadata as m; print('yt-dlp', m.version('yt-dlp') + ',', 'ytmusicapi', m.version('ytmusicapi'))"
+
+// updateArgs installs the newest yt-dlp into uv's cache and prints the versions.
+func updateArgs() []string {
+	return []string{"run", "--quiet", "--no-config", "--no-project", "--upgrade-package", "yt-dlp",
+		"--with", "ytmusicapi==" + ytmusicapiVersion, "--with", "yt-dlp[default]", "python", "-I", "-c", versionScript}
+}
+
+// UpdateYtDlp fetches the newest yt-dlp for the worker and returns the versions now in use.
+func UpdateYtDlp(ctx context.Context) (string, error) {
+	if _, err := exec.LookPath("uv"); err != nil {
+		return "", errors.New("install uv to keep yt-dlp current, or run: python3 -m pip install -U yt-dlp")
+	}
+	out, err := exec.CommandContext(ctx, "uv", updateArgs()...).Output()
+	if err != nil {
+		return "", fmt.Errorf("updating yt-dlp: %w", err)
+	}
+	markChecked()
+	return strings.TrimSpace(string(out)), nil
 }
 
 // start launches the worker if none is running. Call with w.mu held.
@@ -80,7 +184,7 @@ func (w *ytWorker) start() {
 	ready := make(chan struct{})
 	w.ready, w.err, w.hello = ready, nil, workerHello{}
 	w.waiting = map[int]chan workerReply{}
-	cmd, err := workerCommand()
+	cmd, upgrading, err := workerCommand()
 	var out io.ReadCloser
 	if err == nil {
 		if log := melisma.LogFile("youtube.log"); log != nil {
@@ -98,7 +202,7 @@ func (w *ytWorker) start() {
 		w.fail(ready, err)
 		return
 	}
-	go w.read(cmd, out, ready)
+	go w.read(cmd, out, ready, upgrading)
 }
 
 // fail marks the worker unusable for a while and wakes every waiting request.
@@ -124,7 +228,7 @@ func (w *ytWorker) fail(ready chan struct{}, err error) {
 	}
 }
 
-func (w *ytWorker) read(cmd *exec.Cmd, out io.Reader, ready chan struct{}) {
+func (w *ytWorker) read(cmd *exec.Cmd, out io.Reader, ready chan struct{}, upgrading bool) {
 	lines := bufio.NewScanner(out)
 	lines.Buffer(make([]byte, 64*1024), 32<<20)
 	greeted := false
@@ -135,6 +239,9 @@ func (w *ytWorker) read(cmd *exec.Cmd, out io.Reader, ready chan struct{}) {
 				continue
 			}
 			greeted = true
+			if upgrading {
+				markChecked()
+			}
 			w.mu.Lock()
 			if w.ready == ready {
 				w.hello = hello
@@ -380,6 +487,7 @@ func resolveNow(ctx context.Context, id string) (Stream, error) {
 	if err == nil && !strings.HasPrefix(s.URL, "https://") {
 		err = errors.New("no playable audio")
 	}
+	note(err)
 	return s, err
 }
 
