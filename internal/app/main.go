@@ -1,12 +1,14 @@
 package app
 
 import (
+	"context"
 	"crypto/sha256"
 	"elsewhere/internal/audio"
 	"elsewhere/internal/console"
 	"elsewhere/internal/kitty"
 	"elsewhere/internal/update"
 	"elsewhere/internal/version"
+	"elsewhere/internal/youtube"
 	"fmt"
 	"io"
 	"os"
@@ -239,7 +241,7 @@ func run(args []string) error {
 		p.sessionPath = filepath.Join(config, "Elsewhere", "sessions", "online.json")
 		p.restoreSession()
 		p.online = newCatalog(filepath.Join(config, "Elsewhere"))
-		youtube.warm() // start the YouTube worker while the profile loads
+		youtube.Warm() // start the YouTube worker while the profile loads
 		defer p.online.indexer.interrupt()
 		p.online.stop()
 		ready := make(chan engineStart, 1)
@@ -291,11 +293,27 @@ func Main() {
 	switch {
 	case len(os.Args) == 2 && os.Args[1] == "--version":
 		fmt.Println("Elsewhere " + version.Build)
+		if runtime.GOOS != "windows" {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			fmt.Println(youtube.Versions(ctx))
+			cancel()
+		}
 		return
 	case len(os.Args) >= 2 && os.Args[1] == "update":
 		switch {
 		case len(os.Args) == 2:
 			err = update.Run()
+			if runtime.GOOS != "windows" {
+				// YouTube changes often; a stale yt-dlp is the usual reason streams stop.
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				versions, ytErr := youtube.UpdateYtDlp(ctx)
+				cancel()
+				if ytErr != nil {
+					fmt.Fprintln(os.Stderr, "Elsewhere:", ytErr)
+				} else {
+					fmt.Println("Updated " + versions)
+				}
+			}
 		case len(os.Args) == 3 && (os.Args[2] == "--help" || os.Args[2] == "-h"):
 			fmt.Println("Usage: elsewhere update")
 			return

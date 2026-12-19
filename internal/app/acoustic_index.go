@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"elsewhere/internal/youtube"
 	"os"
 	"strconv"
 	"time"
@@ -53,7 +54,7 @@ func (a *acousticIndexer) offer(rows []remoteSong) {
 			if s.measured {
 				a.known[s.ID] = true
 			}
-			if seen[s.ID] || a.known[s.ID] || !videoID.MatchString(s.ID) || s.Duration < 45 || s.Duration > 720 {
+			if seen[s.ID] || a.known[s.ID] || !youtube.VideoID.MatchString(s.ID) || s.Duration < 45 || s.Duration > 720 {
 				continue
 			}
 			seen[s.ID] = true

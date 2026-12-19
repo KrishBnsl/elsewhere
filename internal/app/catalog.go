@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"elsewhere/internal/fsutil"
-	_ "embed"
+	"elsewhere/internal/youtube"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,12 +14,6 @@ import (
 	"strings"
 	"time"
 )
-
-//go:embed catalog.py
-var catalogScript string
-
-//go:embed providers.py
-var providersScript string
 
 var filters = []string{"songs", "artists", "albums", "playlists"}
 var questions = [][2]string{
@@ -77,7 +71,7 @@ func (c *catalog) prefetchSelection(now time.Time) {
 	}
 	if !c.hoverSince.IsZero() && now.Sub(c.hoverSince) >= hoverPrefetch {
 		c.hoverSince = time.Time{}
-		prefetchStream(row.ID)
+		youtube.Prefetch(row.ID)
 	}
 }
 
@@ -238,12 +232,12 @@ func runCatalog(ctx context.Context, input []byte) ([]remoteSong, error) {
 		return nil, err
 	}
 	var rows []remoteSong
-	err := youtube.call(ctx, map[string]any{"op": "catalog", "req": request}, &rows)
+	err := youtube.Call(ctx, map[string]any{"op": "catalog", "req": request}, &rows)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if errors.Is(err, errNoWorker) || strings.HasPrefix(err.Error(), "Install ") {
+		if errors.Is(err, youtube.ErrNoWorker) || strings.HasPrefix(err.Error(), "Install ") {
 			return nil, errors.New("Install uv or Python with ytmusicapi")
 		}
 		var syntax *json.SyntaxError
@@ -255,7 +249,7 @@ func runCatalog(ctx context.Context, input []byte) ([]remoteSong, error) {
 	var items []remoteSong
 	seen := map[string]bool{}
 	for _, s := range rows {
-		if s.Title == "" || s.ID == "" || seen[s.ID] || s.Kind == "song" && !videoID.MatchString(s.ID) {
+		if s.Title == "" || s.ID == "" || seen[s.ID] || s.Kind == "song" && !youtube.VideoID.MatchString(s.ID) {
 			continue
 		}
 		seen[s.ID] = true

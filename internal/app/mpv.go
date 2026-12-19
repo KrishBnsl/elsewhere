@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"context"
+	"elsewhere/internal/youtube"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -171,7 +172,7 @@ func mpvValue(v string) string { return fmt.Sprintf("%%%d%%%s", len(v), v) }
 
 // load replaces whatever is playing with the stream. The channel reports
 // "playing" once audio starts, then mpv's end reason (eof, stop, error, …).
-func (m *mpvPlayer) load(ctx context.Context, s streamURL) (int, <-chan string, error) {
+func (m *mpvPlayer) load(ctx context.Context, s youtube.Stream) (int, <-chan string, error) {
 	if err := m.ensure(); err != nil {
 		return 0, nil, err
 	}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -49,6 +50,28 @@ func (s *streamSample) analyze(done <-chan struct{}) (json.RawMessage, error) {
 	return inspectStream(data)
 }
 
+// Songs are measured from 20 s in, past the intro: a 1 MiB sample holds about 65 s.
+// In tests this matched the full track's features better than the first 45 s did.
+const sampleStart = 20
+
+// sampleWindow decodes 45 s from sampleStart, or from the start when the sample is too
+// short for that (a short song, or a higher bitrate).
+func sampleWindow(decode func(start int) []byte) []byte {
+	if wav := decode(sampleStart); len(wav) >= 20*22050*2 {
+		return wav
+	}
+	return decode(0)
+}
+
+// decodeArgs are ffmpeg's arguments for 45 s of mono 22.05 kHz WAV from start seconds.
+func decodeArgs(start int) []string {
+	args := []string{"-nostdin", "-v", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0"}
+	if start > 0 {
+		args = append(args, "-ss", strconv.Itoa(start))
+	}
+	return append(args, "-t", "45", "-vn", "-ac", "1", "-ar", "22050", "-f", "wav", "pipe:1")
+}
+
 func inspectStream(data []byte) (json.RawMessage, error) {
 	return inspectContext(context.Background(), data)
 }
@@ -59,10 +82,13 @@ func inspectContext(parent context.Context, data []byte) (json.RawMessage, error
 	}
 	ctx, cancel := context.WithTimeout(parent, 25*time.Second)
 	defer cancel()
-	// Truncated containers can report EOF even with enough decoded samples.
-	decode := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-t", "45", "-vn", "-ac", "1", "-ar", "22050", "-f", "wav", "pipe:1")
-	decode.Stdin = bytes.NewReader(data)
-	wav, _ := decode.Output()
+	wav := sampleWindow(func(start int) []byte {
+		// Truncated containers can report EOF even with enough decoded samples.
+		decode := exec.CommandContext(ctx, "ffmpeg", decodeArgs(start)...)
+		decode.Stdin = bytes.NewReader(data)
+		out, _ := decode.Output()
+		return out
+	})
 	if len(wav) < 5*22050*2 {
 		return nil, errors.New("too little stream audio")
 	}

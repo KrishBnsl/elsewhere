@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"elsewhere/internal/youtube"
 	"encoding/json"
 	"errors"
 	"sort"
@@ -42,18 +43,10 @@ func (e *engine) rank(songs []remoteSong) (map[string]candidateScore, error) {
 // One bounded ranged request per candidate, held in memory. The link is shared
 // with playback, and only the DSP summary reaches dhunn.
 func preview(ctx context.Context, s remoteSong, e *engine) error {
-	if !videoID.MatchString(s.ID) {
-		return errors.New("invalid video")
-	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	stream, err := resolveStream(ctx, s.ID)
-	if err != nil {
-		return err
-	}
 	var head bytes.Buffer
-	if err = fetchHead(ctx, stream, streamSampleLimit, &head); err != nil {
-		forgetStream(s.ID)
+	if err := youtube.Sample(ctx, s.ID, streamSampleLimit, &head); err != nil {
 		return err
 	}
 	data := head.Bytes()
