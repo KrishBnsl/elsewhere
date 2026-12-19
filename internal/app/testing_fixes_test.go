@@ -73,6 +73,8 @@ func TestPreviewsWaitWhileTheNextSongIsChosen(t *testing.T) {
 	p, d, _ := playingWithNext(t)
 	p.engine = &engine{dead: true} // previews that start fail at once
 	p.live.ctx = t.Context()
+	d.pending = nil
+	d.optionsCh = make(chan []remoteSong) // the next song's radio list is being measured
 	a := &p.online.indexer
 	a.offer([]remoteSong{{ID: "ccccccccccc", Duration: 200}})
 	ctx, cancel := context.WithCancel(t.Context())
@@ -87,7 +89,7 @@ func TestPreviewsWaitWhileTheNextSongIsChosen(t *testing.T) {
 	if a.pending != nil {
 		t.Fatal("no new preview while the next song is measured")
 	}
-	d.upNext = &remoteSong{ID: "bbbbbbbbbb2"}
+	d.optionsCh = nil                   // measuring done
 	p.tickIndexer(now.Add(time.Minute)) // playback counts as active again, after a short wait
 	p.tickIndexer(now.Add(2 * time.Minute))
 	if a.pending == nil {

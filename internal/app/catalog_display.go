@@ -145,7 +145,7 @@ func (p *player) catalogFrame(w, h int) []string {
 				next += " · " + d.upNext.reason
 			}
 			put(h-4, seg{"  Next  ", accent}, seg{fit(next, max(0, w-10)) + " ", dim})
-		case d.pending != nil:
+		case d.pending != nil || d.optionsCh != nil:
 			put(h-4, seg{"  Next  ", accent}, seg{"finding the next song…", dim})
 		}
 	}

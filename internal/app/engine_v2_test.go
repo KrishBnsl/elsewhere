@@ -62,6 +62,9 @@ func TestMeasureRankAndPickUseRefs(t *testing.T) {
 }
 
 func onlinePlayer(t *testing.T) (*player, *discovery, string) {
+	saved := prefetchLink
+	prefetchLink = func(string) {}
+	t.Cleanup(func() { prefetchLink = saved })
 	e, logPath := onlineEngine(t)
 	d := &discovery{playing: true, song: remoteSong{ID: "aaaaaaaaaa1", Title: "A", Duration: 200}, events: make(chan string)}
 	p := &player{engine: e, online: newCatalog(t.TempDir()), live: &liveRadio{discovery: d},
@@ -100,5 +103,19 @@ func TestSteeringFromTheOnlineScreen(t *testing.T) {
 	}
 	if d.playing {
 		t.Error("never again should move on to the next song")
+	}
+}
+
+func TestSteeringUpdatesNextAtOnce(t *testing.T) {
+	p, d, logPath := onlinePlayer(t)
+	d.options = radioList("bbbbbbbbbb1", "ccccccccccc")
+	p.catalogKey("f")
+	log := requests(t, logPath)
+	i, j := strings.Index(log, "further"), strings.LastIndex(log, "rank")
+	if i < 0 || j < i {
+		t.Fatalf("after steering, Next should be re-ranked:\n%s", log)
+	}
+	if d.upNext == nil || d.upNext.ID != "bbbbbbbbbb1" {
+		t.Fatalf("Next should be the top-ranked measured song, got %+v", d.upNext)
 	}
 }

@@ -26,7 +26,7 @@ func TestDiscoveryLive(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	song := related(ctx, enginePick{Artist: "Kevin MacLeod", Title: "Monkeys Spinning Monkeys"}, "", map[string]bool{}, nil)
+	song := chooseFrom(radioOptions(ctx, enginePick{Artist: "Kevin MacLeod", Title: "Monkeys Spinning Monkeys"}, "", map[string]bool{}, nil, nil), nil)
 	if song.ID == "" {
 		t.Fatal("no related song")
 	}
@@ -105,14 +105,14 @@ func verifyStreamLearning(t *testing.T, song remoteSong, summary []byte) {
 }
 
 func TestDiscoverySelection(t *testing.T) {
-	songs := []remoteSong{{ID: "seed", Duration: 200}, {ID: "repeat", Duration: 180}, {ID: "short", Duration: 10}, {ID: "mix", Duration: 3600}, {ID: "same", Title: "SEED", Duration: 200}, {ID: "new", Title: "Other", Duration: 180}}
+	songs := []remoteSong{{ID: "seed", Duration: 200}, {ID: "repeat", Duration: 180}, {ID: "short", Duration: 10}, {ID: "mix", Duration: 3600}, {ID: "same", Title: "SEED", Duration: 200}, {ID: "new", Title: "Other", Duration: 180, reason: "reason"}}
 	seen := map[string]bool{"repeat": true}
-	got := selectRelated(songs, "seed", "Seed", "reason", seen)
+	got := chooseFrom(gatherOptions(songs, "seed", "Seed", seen, nil, nil, nil, nil), nil)
 	if got.ID != "new" || got.reason != "reason" {
 		t.Fatal(got)
 	}
 	seen["new"] = true
-	if selectRelated(songs, "seed", "Seed", "reason", seen).ID != "" {
+	if chooseFrom(gatherOptions(songs, "seed", "Seed", seen, nil, nil, nil, nil), nil).ID != "" {
 		t.Fatal("repeated song")
 	}
 }

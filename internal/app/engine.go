@@ -221,6 +221,7 @@ type engineRank struct {
 	Path     string   `json:"path"`
 	Measured bool     `json:"measured"`
 	Score    *float64 `json:"score"`
+	Why      []string `json:"why"`
 }
 
 // ref is how Melisma knows a YouTube song.

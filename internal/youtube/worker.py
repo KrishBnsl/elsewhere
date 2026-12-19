@@ -52,7 +52,7 @@ class Pool:
             self.idle.put(ydl)
 
 
-resolvers = Pool(2, lambda: yt_dlp.YoutubeDL(ydl_options(format=STREAM_FORMAT, noplaylist=True)))
+resolvers = Pool(3, lambda: yt_dlp.YoutubeDL(ydl_options(format=STREAM_FORMAT, noplaylist=True)))
 listers = Pool(2, lambda: yt_dlp.YoutubeDL(ydl_options(extract_flat="in_playlist")))
 
 

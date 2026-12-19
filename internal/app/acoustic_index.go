@@ -97,7 +97,7 @@ func (p *player) tickIndexer(now time.Time) {
 	}
 	d := p.discovery()
 	// While the next song is being chosen, its radio list gets YouTube to itself.
-	choosing := d != nil && d.pending != nil && d.upNext == nil
+	choosing := d != nil && d.optionsCh != nil
 	active := d != nil && d.playing && !p.live.paused && p.engine != nil && !choosing
 	if !active || a.current != d.song.ID {
 		a.interrupt()

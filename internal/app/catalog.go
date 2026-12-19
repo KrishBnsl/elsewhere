@@ -514,6 +514,7 @@ func (p *player) steerOnline(op string) bool {
 		return false
 	}
 	p.notice = msg
+	p.rankNext() // Next follows the new direction at once
 	return true
 }
 
@@ -546,6 +547,7 @@ func (p *player) onlineCommand(text string) {
 		return
 	}
 	p.notice = "Melisma · " + p.engine.mode
+	p.rankNext()
 }
 
 // lineupFor is what plays from a page: an album or playlist in its order from the chosen
