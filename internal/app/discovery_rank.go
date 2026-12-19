@@ -39,23 +39,23 @@ func (e *engine) rank(songs []remoteSong) (map[string]candidateScore, error) {
 
 // sampleSummary measures a song: one bounded ranged request, held in memory, through
 // `dhunn inspect`. The link is shared with playback.
-func sampleSummary(ctx context.Context, s remoteSong) (json.RawMessage, error) {
+func sampleSummary(ctx context.Context, s remoteSong) (json.RawMessage, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	var head bytes.Buffer
 	if err := youtube.Sample(ctx, s.ID, streamSampleLimit, &head); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return inspectContext(ctx, head.Bytes())
 }
 
 // preview measures a song from For You in the background.
 func preview(ctx context.Context, s remoteSong, e *engine) error {
-	summary, err := sampleSummary(ctx, s)
+	summary, wav, err := sampleSummary(ctx, s)
 	if err != nil {
 		return err
 	}
-	return e.measure(s, summary)
+	return e.measure(s, summary, wav)
 }
 
 // Reserve one slot per favorite and interleave new artists. The remainder

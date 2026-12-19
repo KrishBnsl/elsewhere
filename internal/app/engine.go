@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"elsewhere/internal/audio"
 	"elsewhere/internal/melisma"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 type engine struct {
 	streamJobs     sync.WaitGroup
 	streamLearning bool
+	clap           bool // the engine has the CLAP model, so measured audio is worth sending
 	mu             sync.Mutex
 	cmd            *exec.Cmd
 	in             *json.Encoder
@@ -55,6 +57,7 @@ type enginePick struct {
 
 type engineReply struct {
 	Protocol   int             `json:"protocol"`
+	Clap       bool            `json:"clap"`
 	Ranks      []engineRank    `json:"ranks"`
 	DurationMS int64           `json:"duration_ms"`
 	Taste      json.RawMessage `json:"taste"`
@@ -113,7 +116,13 @@ func launchMode(online bool) (*engine, error) {
 	out := bufio.NewScanner(stdout)
 	out.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	e := &engine{cmd: cmd, in: json.NewEncoder(stdin), out: out, closeIn: stdin.Close}
-	hello, err := e.request(map[string]any{"op": "hello"})
+	greeting := map[string]any{"op": "hello"}
+	if online {
+		// Streamed songs only get a short sample's sound features; CLAP's sense of
+		// style counts for half (it kept neighbours in one style 95% of the time in tests).
+		greeting["clap_share"] = 0.5
+	}
+	hello, err := e.request(greeting)
 	if err != nil {
 		e.kill()
 		return nil, err
@@ -125,6 +134,7 @@ func launchMode(online bool) (*engine, error) {
 	e.user, e.tracks = hello.User, hello.Tracks
 	// Protocol 2 engines take songs Elsewhere measured from streams.
 	e.streamLearning = hello.Protocol >= 2
+	e.clap = hello.Clap
 	return e, nil
 }
 
@@ -227,16 +237,21 @@ type engineRank struct {
 // ref is how Melisma knows a YouTube song.
 func ref(videoID string) string { return "yt:" + videoID }
 
-// measure gives Melisma a song Elsewhere analyzed from its stream (`dhunn inspect`'s summary).
-func (e *engine) measure(s remoteSong, summary json.RawMessage) error {
+// measure gives Melisma a song Elsewhere analyzed from its stream (`dhunn inspect`'s
+// summary), with the decoded audio when Melisma can embed it with CLAP.
+func (e *engine) measure(s remoteSong, summary json.RawMessage, wav []byte) error {
 	var artists []string
 	for _, a := range strings.Split(s.Channel, ", ") {
 		if a = strings.TrimSpace(a); a != "" {
 			artists = append(artists, a)
 		}
 	}
-	_, err := e.request(map[string]any{"op": "measure", "path": ref(s.ID), "title": s.Title,
-		"artists": artists, "duration": s.Duration, "summary": summary})
+	request := map[string]any{"op": "measure", "path": ref(s.ID), "title": s.Title,
+		"artists": artists, "duration": s.Duration, "summary": summary}
+	if e.clap && len(wav) > 0 {
+		request["audio"] = base64.StdEncoding.EncodeToString(wav)
+	}
+	_, err := e.request(request)
 	return err
 }
 

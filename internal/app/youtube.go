@@ -181,7 +181,7 @@ func radioOptions(ctx context.Context, seed enginePick, id string, seen map[stri
 	for i := range songs {
 		songs[i].reason = reason // YouTube's reason, until Melisma gives its own
 	}
-	sample := func(s remoteSong) (json.RawMessage, error) { return sampleSummary(ctx, s) }
+	sample := func(s remoteSong) (json.RawMessage, []byte, error) { return sampleSummary(ctx, s) }
 	return gatherOptions(songs, id, seed.Title, seen, ch, sample, youtube.MeasureAllowed, onBatch)
 }
 
@@ -199,7 +199,7 @@ const measureAtOnce = 3
 // chooser is what choosing the next song needs from Melisma.
 type chooser interface {
 	rankRefs(refs []string) (map[string]engineRank, error)
-	measure(s remoteSong, summary json.RawMessage) error
+	measure(s remoteSong, summary json.RawMessage, wav []byte) error
 	pickFrom(refs []string) (enginePick, error)
 }
 
@@ -214,7 +214,7 @@ func refsOf(songs []remoteSong) []string {
 // gatherOptions measures the songs in a radio list that Melisma hasn't heard, a few at
 // a time (while YouTube allows it), and returns the songs it may pick from.
 func gatherOptions(songs []remoteSong, id, title string, seen map[string]bool, ch chooser,
-	sample func(remoteSong) (json.RawMessage, error), allowed func() bool, onBatch func([]remoteSong)) []remoteSong {
+	sample func(remoteSong) (json.RawMessage, []byte, error), allowed func() bool, onBatch func([]remoteSong)) []remoteSong {
 	var opts []remoteSong
 	for _, s := range songs {
 		if eligible(s, id, title, seen) {
@@ -246,8 +246,8 @@ func gatherOptions(songs []remoteSong, id, title string, seen map[string]bool, c
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if summary, err := sample(s); err == nil {
-					ch.measure(s, summary)
+				if summary, wav, err := sample(s); err == nil {
+					ch.measure(s, summary, wav)
 				}
 			}()
 		}

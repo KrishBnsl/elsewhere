@@ -41,7 +41,7 @@ func TestDiscoveryLive(t *testing.T) {
 	}
 	d := discovery{mpv: m}
 	d.control("pause", true)
-	summary, err := sample.analyze(done)
+	summary, wav, err := sample.analyze(done)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,10 +51,10 @@ func TestDiscoveryLive(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("stream did not exit")
 	}
-	verifyStreamLearning(t, song, summary)
+	verifyStreamLearning(t, song, summary, wav)
 }
 
-func verifyStreamLearning(t *testing.T, song remoteSong, summary []byte) {
+func verifyStreamLearning(t *testing.T, song remoteSong, summary, wav []byte) {
 	t.Helper()
 	root := t.TempDir()
 	t.Setenv("DHUNN_DB", filepath.Join(root, "test.db"))
@@ -83,7 +83,7 @@ func verifyStreamLearning(t *testing.T, song remoteSong, summary []byte) {
 		if !e.streamLearning {
 			t.Fatal("stream learning unavailable")
 		}
-		if err := e.measure(song, summary); err != nil {
+		if err := e.measure(song, summary, wav); err != nil {
 			t.Fatal(err)
 		}
 		e.tell("played", "path", ref(song.ID))

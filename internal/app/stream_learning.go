@@ -38,7 +38,7 @@ func (s *streamSample) Write(b []byte) (int, error) {
 // finish marks the sample complete, even when the song was shorter than the limit.
 func (s *streamSample) finish() { s.once.Do(func() { close(s.ready) }) }
 
-func (s *streamSample) analyze(done <-chan struct{}) (json.RawMessage, error) {
+func (s *streamSample) analyze(done <-chan struct{}) (json.RawMessage, []byte, error) {
 	select {
 	case <-s.ready:
 	case <-done:
@@ -50,6 +50,10 @@ func (s *streamSample) analyze(done <-chan struct{}) (json.RawMessage, error) {
 	return inspectStream(data)
 }
 
+// Samples are decoded at 48 kHz, the rate CLAP embeddings need; `dhunn inspect`
+// resamples for its own analysis.
+const sampleRate = 48000
+
 // Songs are measured from 20 s in, past the intro: a 1 MiB sample holds about 65 s.
 // In tests this matched the full track's features better than the first 45 s did.
 const sampleStart = 20
@@ -57,7 +61,7 @@ const sampleStart = 20
 // sampleWindow decodes 45 s from sampleStart, or from the start when the sample is too
 // short for that (a short song, or a higher bitrate).
 func sampleWindow(decode func(start int) []byte) []byte {
-	if wav := decode(sampleStart); len(wav) >= 20*22050*2 {
+	if wav := decode(sampleStart); len(wav) >= 20*sampleRate*2 {
 		return wav
 	}
 	return decode(0)
@@ -69,16 +73,19 @@ func decodeArgs(start int) []string {
 	if start > 0 {
 		args = append(args, "-ss", strconv.Itoa(start))
 	}
-	return append(args, "-t", "45", "-vn", "-ac", "1", "-ar", "22050", "-f", "wav", "pipe:1")
+	return append(args, "-t", "45", "-vn", "-ac", "1", "-ar", strconv.Itoa(sampleRate), "-f", "wav", "pipe:1")
 }
 
-func inspectStream(data []byte) (json.RawMessage, error) {
+func inspectStream(data []byte) (json.RawMessage, []byte, error) {
 	return inspectContext(context.Background(), data)
 }
-func inspectContext(parent context.Context, data []byte) (json.RawMessage, error) {
+
+// inspectContext decodes a stream sample and analyzes it with `dhunn inspect`. It returns
+// the summary and the decoded WAV, which Melisma can also embed with CLAP.
+func inspectContext(parent context.Context, data []byte) (json.RawMessage, []byte, error) {
 	path, err := melisma.Command()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ctx, cancel := context.WithTimeout(parent, 25*time.Second)
 	defer cancel()
@@ -89,20 +96,20 @@ func inspectContext(parent context.Context, data []byte) (json.RawMessage, error
 		out, _ := decode.Output()
 		return out
 	})
-	if len(wav) < 5*22050*2 {
-		return nil, errors.New("too little stream audio")
+	if len(wav) < 5*sampleRate*2 {
+		return nil, nil, errors.New("too little stream audio")
 	}
 	inspect := exec.CommandContext(ctx, path, "inspect", "--json", "/dev/stdin")
 	inspect.Stdin = bytes.NewReader(wav)
 	raw, err := inspect.Output()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var result struct{ Summary json.RawMessage }
 	if err = json.Unmarshal(raw, &result); err != nil || len(result.Summary) == 0 {
-		return nil, errors.New("no DSP summary")
+		return nil, nil, errors.New("no DSP summary")
 	}
-	return result.Summary, nil
+	return result.Summary, wav, nil
 }
 
 func (d *discovery) position() float64 {
@@ -144,9 +151,9 @@ func (p *player) learnStream(d *discovery) {
 	e.streamJobs.Add(1)
 	go func(song remoteSong, sample *streamSample, done <-chan struct{}) {
 		defer e.streamJobs.Done()
-		summary, err := sample.analyze(done)
+		summary, wav, err := sample.analyze(done)
 		if err == nil {
-			err = e.measure(song, summary)
+			err = e.measure(song, summary, wav)
 		}
 		if song.chosen {
 			e.tell("from", "path", ref(song.ID))

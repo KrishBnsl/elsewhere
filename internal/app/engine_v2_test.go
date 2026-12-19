@@ -39,7 +39,7 @@ func TestOnlineModeNeedsProtocol2(t *testing.T) {
 func TestMeasureRankAndPickUseRefs(t *testing.T) {
 	e, logPath := onlineEngine(t)
 	song := remoteSong{ID: "aaaaaaaaaa1", Title: "Weird Fishes", Channel: "Radiohead", Duration: 318}
-	if err := e.measure(song, json.RawMessage(`{"version":1}`)); err != nil {
+	if err := e.measure(song, json.RawMessage(`{"version":1}`), []byte("RIFF")); err != nil {
 		t.Fatal(err)
 	}
 	ranks, err := e.rankRefs([]string{"yt:aaaaaaaaaa1", "yt:bbbbbbbbbb2"})
@@ -117,5 +117,31 @@ func TestSteeringUpdatesNextAtOnce(t *testing.T) {
 	}
 	if d.upNext == nil || d.upNext.ID != "bbbbbbbbbb1" {
 		t.Fatalf("Next should be the top-ranked measured song, got %+v", d.upNext)
+	}
+}
+
+func TestOnlineAsksCLAPToCountForMore(t *testing.T) {
+	t.Setenv("FAKE_ENGINE_CLAP", "1")
+	e, logPath := onlineEngine(t)
+	if !e.clap {
+		t.Fatal("the engine said it has CLAP")
+	}
+	if log := requests(t, logPath); !strings.Contains(log, "hello <nil> <nil> clap_share=0.5") {
+		t.Fatalf("online, hello should ask for half CLAP:\n%s", log)
+	}
+}
+
+func TestMeasureSendsAudioOnlyWhenCLAPCanUseIt(t *testing.T) {
+	song := remoteSong{ID: "aaaaaaaaaa1", Title: "A", Duration: 200}
+	e, logPath := onlineEngine(t) // without the model
+	e.measure(song, json.RawMessage(`{}`), []byte("RIFF…"))
+	if log := requests(t, logPath); strings.Contains(log, "audio") {
+		t.Fatalf("no model, no audio:\n%s", log)
+	}
+	t.Setenv("FAKE_ENGINE_CLAP", "1")
+	e, logPath = onlineEngine(t)
+	e.measure(song, json.RawMessage(`{}`), []byte("RIFF…"))
+	if log := requests(t, logPath); !strings.Contains(log, "measure yt:aaaaaaaaaa1 <nil> audio") {
+		t.Fatalf("with the model, measure carries the audio:\n%s", log)
 	}
 }

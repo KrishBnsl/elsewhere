@@ -40,7 +40,7 @@ func (f *fakeChooser) rankRefs(refs []string) (map[string]engineRank, error) {
 	return out, nil
 }
 
-func (f *fakeChooser) measure(s remoteSong, summary json.RawMessage) error {
+func (f *fakeChooser) measure(s remoteSong, summary json.RawMessage, wav []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, s.ID)
@@ -56,8 +56,8 @@ func (f *fakeChooser) pickFrom(refs []string) (enginePick, error) {
 	return enginePick{OK: true, Path: f.pick, Why: f.why}, nil
 }
 
-func sampleOK(remoteSong) (json.RawMessage, error) { return json.RawMessage(`{}`), nil }
-func always() bool                                 { return true }
+func sampleOK(remoteSong) (json.RawMessage, []byte, error) { return json.RawMessage(`{}`), nil, nil }
+func always() bool                                         { return true }
 
 func radioList(ids ...string) []remoteSong {
 	var out []remoteSong
@@ -95,13 +95,13 @@ func TestGatheringMeasuresTheUnmeasuredRadioSongs(t *testing.T) {
 func TestMeasuringThreeAtATimeWithinTheBudget(t *testing.T) {
 	f := &fakeChooser{measured: map[string]bool{}}
 	var running, most atomic.Int32
-	slow := func(remoteSong) (json.RawMessage, error) {
+	slow := func(remoteSong) (json.RawMessage, []byte, error) {
 		n := running.Add(1)
 		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
 		}
 		time.Sleep(20 * time.Millisecond)
 		running.Add(-1)
-		return json.RawMessage(`{}`), nil
+		return json.RawMessage(`{}`), nil, nil
 	}
 	var batches []int
 	gatherOptions(manySongs(20), "seed00000000", "Seed", map[string]bool{}, f, slow, always, func(opts []remoteSong) {
