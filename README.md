@@ -28,7 +28,7 @@ For the existing local player, run `elsewhere ~/Music` or pass another folder. W
 
 ### Recommendation sources and privacy
 
-The online player shows the first results immediately after the YouTube Music lookup. While For You is open it mixes in related recordings, preserves a place for each available favorite artist and reranks the remaining tracks. The detail line shows where each suggestion came from. Album and playlist playback keeps its original order.
+The online player shows the first results immediately after the YouTube Music lookup. While For You is open it mixes in related recordings, preserves a place for each available favorite artist and reranks the remaining tracks. The detail line shows where each suggestion came from. Album and playlist playback keeps its original order. A song picked from For You or a search plays first, and then Melisma chooses each next song.
 
 * Melisma uses positive listening history, skips, likes, imported tracks and matching analyzed entries in Elsewhere's likes and playlists. Skips, likes and finished songs steer the session and train your taste profile and skip model.
 * YouTube Music supplies the playable IDs, artist and song results, radio, mood and genre playlists. MusicBrainz supplies recording and contributor relationships. ListenBrainz supplies related artists. ReccoBeats supplies similar tracks and audio descriptors. AcousticBrainz contributes only when matching descriptors exist for both recordings. External features are compared within each service, never substituted for Melisma's DSP measurements.

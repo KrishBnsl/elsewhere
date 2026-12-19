@@ -43,6 +43,8 @@ type catalog struct {
 	input                  string
 	editing, initialized   bool
 	command                bool // typing a `:` steering command
+	noticeText             string
+	noticeAt               time.Time
 	page                   catalogPage
 	back                   []catalogPage
 	pending                <-chan catalogResult
@@ -278,6 +280,7 @@ func runCatalog(ctx context.Context, input []byte) ([]remoteSong, error) {
 func (p *player) tickCatalog() {
 	c := p.online
 	p.tickIndexer(time.Now())
+	p.fadeNotice(time.Now())
 	c.prefetchSelection(time.Now())
 	if !c.initialized && p.engineReady == nil {
 		c.initialized = true
@@ -447,21 +450,9 @@ func (p *player) catalogKey(key string) bool {
 				return true
 			}
 		}
-		var lineup []remoteSong
-		for _, s := range page.items[page.index:] {
-			if s.Kind == "song" {
-				s.reason = page.title
-				lineup = append(lineup, s)
-			}
-			if page.mode == "songs" {
-				break
-			}
-		}
+		lineup := lineupFor(*page)
 		c.indexer.offer(lineup)
 		p.beginStream(c.seeds, lineup)
-		if page.mode == "home" && p.discovery() != nil {
-			p.discovery().fromHome = true
-		}
 		if d := p.discovery(); d != nil {
 			d.ordered = page.mode == "album" || page.mode == "playlist"
 			if page.mode == "songs" {
@@ -555,4 +546,38 @@ func (p *player) onlineCommand(text string) {
 		return
 	}
 	p.notice = "Melisma · " + p.engine.mode
+}
+
+// lineupFor is what plays from a page: an album or playlist in its order from the chosen
+// song; otherwise just the chosen song, and then Melisma chooses.
+func lineupFor(page catalogPage) []remoteSong {
+	var lineup []remoteSong
+	for _, s := range page.items[page.index:] {
+		if s.Kind == "song" {
+			s.reason = page.title
+			lineup = append(lineup, s)
+		}
+		if page.mode != "album" && page.mode != "playlist" {
+			break
+		}
+	}
+	return lineup
+}
+
+// Notices on the online screen fade after a few seconds.
+const noticeFor = 5 * time.Second
+
+func (p *player) fadeNotice(now time.Time) {
+	c := p.online
+	if p.notice == "" {
+		c.noticeText = ""
+		return
+	}
+	if p.notice != c.noticeText || c.noticeAt.IsZero() {
+		c.noticeText, c.noticeAt = p.notice, now
+		return
+	}
+	if now.Sub(c.noticeAt) > noticeFor {
+		p.notice, c.noticeText = "", ""
+	}
 }

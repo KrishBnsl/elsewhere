@@ -28,7 +28,6 @@ type remoteSong struct {
 }
 type discovery struct {
 	bufferedID           string
-	fromHome             bool
 	ordered              bool
 	lineup               []remoteSong
 	song                 remoteSong

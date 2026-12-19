@@ -183,14 +183,4 @@ func (p *player) applyRanking(rows []remoteSong) {
 	}
 	c.page.items = rows
 	c.indexer.offer(rows)
-	if d := p.discovery(); d != nil && d.fromHome {
-		// Only reorder unplayed tracks. Keep the currently buffered next song.
-		var future []remoteSong
-		for _, s := range rows {
-			if !d.seen[s.ID] && s.ID != d.bufferedID {
-				future = append(future, s)
-			}
-		}
-		d.lineup = future
-	}
 }
