@@ -169,7 +169,7 @@ func (p *player) catalogFrame(w, h int) []string {
 	}
 	hints := []string{"/", "Search", "P", "Taste", "Esc", "Back", "Q", "Quit"}
 	if p.discovery() != nil {
-		hints = []string{"Space", "Pause", ">", "Skip", "*", "Like", "F/B", "Further/Back", "S", "Surprise", "D", "Never", ":", "Mode", "X", "Stop", "Q", "Quit"}
+		hints = []string{"Space", "Pause", ">", "Skip", "*", "Like", "F/B", "Further/Back", "S", "Surprise", "D", "Never", ":", "Mode", "/", "Search", "H", "For You", "X", "Stop", "Q", "Quit"}
 	}
 	if c.command {
 		hints = []string{"Enter", "Steer", "Esc", "Cancel"}

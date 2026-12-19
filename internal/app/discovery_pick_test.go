@@ -113,8 +113,8 @@ func TestMeasuringThreeAtATimeWithinTheBudget(t *testing.T) {
 	if most.Load() != 3 {
 		t.Fatalf("measured %d at once, want 3", most.Load())
 	}
-	if !slices.Equal(batches, []int{3, 6, 9, 12}) {
-		t.Fatalf("Next should update after each batch of 3: %v", batches)
+	if !slices.Equal(batches, []int{0, 3, 6, 9, 12}) {
+		t.Fatalf("the list should arrive before measuring (for an early skip), then after each batch of 3: %v", batches)
 	}
 }
 

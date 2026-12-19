@@ -235,6 +235,9 @@ func gatherOptions(songs []remoteSong, id, title string, seen map[string]bool, c
 		}
 	}
 	todo = todo[:min(len(todo), measureBudget)]
+	if onBatch != nil {
+		onBatch(opts) // the list itself, so a skip before measuring can still move on
+	}
 	for len(todo) > 0 && allowed() {
 		batch := todo[:min(measureAtOnce, len(todo))]
 		todo = todo[len(batch):]

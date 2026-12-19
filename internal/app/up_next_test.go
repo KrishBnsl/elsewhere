@@ -59,3 +59,12 @@ func TestForYouLeavesOutLongCompilations(t *testing.T) {
 		t.Fatalf("got %v", titles)
 	}
 }
+
+func TestTheWayHomeIsShownWhilePlaying(t *testing.T) {
+	p, _, _ := playingWithNext(t)
+	p.online.page = catalogPage{mode: "songs", title: "so alright"}
+	rows := p.frame(160, 30)
+	if hints := plainText(rows[len(rows)-1]); !strings.Contains(hints, "H For You") {
+		t.Fatalf("hints %q", hints)
+	}
+}
