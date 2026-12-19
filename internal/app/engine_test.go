@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -24,12 +25,30 @@ func fakeEngineMain() {
 	for in.Scan() {
 		var req map[string]any
 		json.Unmarshal(in.Bytes(), &req)
-		fmt.Fprintln(log, req["op"], req["path"], req["to"])
+		extra := ""
+		if req["audio"] != nil {
+			extra += " audio"
+		}
+		if v, ok := req["clap_share"]; ok {
+			extra += fmt.Sprint(" clap_share=", v)
+		}
+		fmt.Fprintln(log, fmt.Sprint(req["op"], " ", req["path"], " ", req["to"])+extra)
 		switch req["op"] {
 		case "hello":
-			fmt.Println(`{"ok":true,"user":"krish","tracks":2,"mode":"drift"}`)
+			fmt.Printf(`{"ok":true,"user":"krish","tracks":2,"mode":"drift","protocol":%s,"clap":%t}`+"\n",
+				cmp.Or(os.Getenv("FAKE_ENGINE_PROTOCOL"), "1"), os.Getenv("FAKE_ENGINE_CLAP") == "1")
 		case "next":
+			if from, ok := req["from"].([]any); ok && len(from) > 0 {
+				fmt.Printf(`{"ok":true,"path":%q,"why":["close to A"],"mode":"drift"}`+"\n", from[len(from)-1])
+				break
+			}
 			fmt.Println(`{"ok":true,"path":"/music/b.flac","title":"B","artist":"X","why":["close to A"],"mode":"drift"}`)
+		case "rank":
+			var ranks []string
+			for _, p := range req["paths"].([]any) {
+				ranks = append(ranks, fmt.Sprintf(`{"path":%q,"measured":%t,"score":0.5}`, p, strings.HasSuffix(p.(string), "1")))
+			}
+			fmt.Printf(`{"ok":true,"ranks":[%s]}`+"\n", strings.Join(ranks, ","))
 		case "upcoming":
 			fmt.Println(`{"ok":true,"songs":[{"path":"/music/c.flac","title":"C","why":["near B"]}]}`)
 		case "library":

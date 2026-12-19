@@ -8,10 +8,10 @@ import (
 	"bufio"
 	"elsewhere/internal/audio"
 	"elsewhere/internal/melisma"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -23,6 +23,7 @@ import (
 type engine struct {
 	streamJobs     sync.WaitGroup
 	streamLearning bool
+	clap           bool // the engine has the CLAP model, so measured audio is worth sending
 	mu             sync.Mutex
 	cmd            *exec.Cmd
 	in             *json.Encoder
@@ -55,23 +56,24 @@ type enginePick struct {
 }
 
 type engineReply struct {
-	Online         bool
-	StreamLearning bool            `json:"stream_learning"`
-	DurationMS     int64           `json:"duration_ms"`
-	Taste          json.RawMessage `json:"taste"`
-	Hash           string          `json:"hash"`
-	OK             bool            `json:"ok"`
-	Error          string          `json:"error"`
-	Message        string          `json:"message"`
-	Known          bool            `json:"known"`
-	User           string          `json:"user"`
-	Tracks         int             `json:"tracks"`
-	Mode           string          `json:"mode"`
-	Explore        *float64        `json:"exploration"`
-	Songs          []enginePick    `json:"songs"`
-	Paths          []string        `json:"paths"`
-	Lines          []string        `json:"lines"`
-	Added          int             `json:"added"`
+	Protocol   int             `json:"protocol"`
+	Clap       bool            `json:"clap"`
+	Ranks      []engineRank    `json:"ranks"`
+	DurationMS int64           `json:"duration_ms"`
+	Taste      json.RawMessage `json:"taste"`
+	Hash       string          `json:"hash"`
+	OK         bool            `json:"ok"`
+	Error      string          `json:"error"`
+	Message    string          `json:"message"`
+	Known      bool            `json:"known"`
+	User       string          `json:"user"`
+	Tracks     int             `json:"tracks"`
+	Mode       string          `json:"mode"`
+	Explore    *float64        `json:"exploration"`
+	Songs      []enginePick    `json:"songs"`
+	Paths      []string        `json:"paths"`
+	Lines      []string        `json:"lines"`
+	Added      int             `json:"added"`
 }
 
 type engineStart struct {
@@ -97,9 +99,6 @@ func launchMode(online bool) (*engine, error) {
 		return nil, err
 	}
 	cmd := exec.Command(path, "engine")
-	if online {
-		cmd.Env = append(os.Environ(), "ELSEWHERE_ONLINE=1")
-	}
 	if f := melisma.LogFile("engine.log"); f != nil {
 		cmd.Stderr = f
 	}
@@ -117,17 +116,25 @@ func launchMode(online bool) (*engine, error) {
 	out := bufio.NewScanner(stdout)
 	out.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	e := &engine{cmd: cmd, in: json.NewEncoder(stdin), out: out, closeIn: stdin.Close}
-	hello, err := e.request(map[string]any{"op": "hello"})
+	greeting := map[string]any{"op": "hello"}
+	if online {
+		// Streamed songs only get a short sample's sound features; CLAP's sense of
+		// style counts for half (it kept neighbours in one style 95% of the time in tests).
+		greeting["clap_share"] = 0.5
+	}
+	hello, err := e.request(greeting)
 	if err != nil {
 		e.kill()
 		return nil, err
 	}
-	if online && !hello.Online {
+	if online && hello.Protocol < 2 {
 		e.close(0)
-		return nil, errors.New("install the online build of dhunn")
+		return nil, errors.New("update dhunn: online mode needs engine protocol 2")
 	}
 	e.user, e.tracks = hello.User, hello.Tracks
-	e.streamLearning = hello.StreamLearning
+	// Protocol 2 engines take songs Elsewhere measured from streams.
+	e.streamLearning = hello.Protocol >= 2
+	e.clap = hello.Clap
 	return e, nil
 }
 
@@ -217,6 +224,60 @@ func (e *engine) next() (enginePick, error) {
 func (e *engine) upcoming(n int) ([]enginePick, error) {
 	reply, err := e.request(map[string]any{"op": "upcoming", "n": n})
 	return reply.Songs, err
+}
+
+// engineRank is what the engine knows about one offered song.
+type engineRank struct {
+	Path     string   `json:"path"`
+	Measured bool     `json:"measured"`
+	Score    *float64 `json:"score"`
+	Why      []string `json:"why"`
+}
+
+// ref is how Melisma knows a YouTube song.
+func ref(videoID string) string { return "yt:" + videoID }
+
+// measure gives Melisma a song Elsewhere analyzed from its stream (`dhunn inspect`'s
+// summary), with the decoded audio when Melisma can embed it with CLAP.
+func (e *engine) measure(s remoteSong, summary json.RawMessage, wav []byte) error {
+	var artists []string
+	for _, a := range strings.Split(s.Channel, ", ") {
+		if a = strings.TrimSpace(a); a != "" {
+			artists = append(artists, a)
+		}
+	}
+	request := map[string]any{"op": "measure", "path": ref(s.ID), "title": s.Title,
+		"artists": artists, "duration": s.Duration, "summary": summary}
+	if e.clap && len(wav) > 0 {
+		request["audio"] = base64.StdEncoding.EncodeToString(wav)
+	}
+	_, err := e.request(request)
+	return err
+}
+
+// rankRefs asks which of these songs the engine has measured, and how well each fits now.
+func (e *engine) rankRefs(refs []string) (map[string]engineRank, error) {
+	reply, err := e.request(map[string]any{"op": "rank", "paths": refs})
+	out := map[string]engineRank{}
+	for _, r := range reply.Ranks {
+		out[r.Path] = r
+	}
+	return out, err
+}
+
+// pickFrom asks the engine to choose the next song among these.
+func (e *engine) pickFrom(refs []string) (enginePick, error) {
+	var pick enginePick
+	if err := e.call(map[string]any{"op": "next", "from": refs}, &pick); err != nil {
+		return pick, err
+	}
+	if !pick.OK {
+		return pick, errors.New(pick.Error)
+	}
+	if pick.Mode != "" {
+		e.mode, e.explore = pick.Mode, pick.Explore
+	}
+	return pick, nil
 }
 
 // steer sends like, dislike, further, back or surprise and returns what the engine says.

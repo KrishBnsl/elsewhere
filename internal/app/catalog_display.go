@@ -1,6 +1,7 @@
 package app
 
 import (
+	"elsewhere/internal/youtube"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -53,6 +54,8 @@ func (p *player) catalogFrame(w, h int) []string {
 	page := c.page
 	if c.editing {
 		put(1, seg{"  / ", accent}, seg{inputTail(c.input, w-6), amber})
+	} else if c.command {
+		put(1, seg{"  : ", accent}, seg{inputTail(c.input, w-6), amber})
 	} else {
 		rows[1] = spread(w, base, []seg{{"  " + page.title, bold + amber}}, []seg{{"/  Search  ", accent}}) + reset
 	}
@@ -126,11 +129,26 @@ func (p *player) catalogFrame(w, h int) []string {
 			note += "   ·   " + s.Source + " / " + s.Note
 		}
 	}
+	if youtube.Stale() && c.message == "" {
+		note = "YouTube changed something · run elsewhere update"
+	}
 	if p.engine == nil && p.engineErr != "" && c.message == "" {
 		note = "Melisma · " + p.engineErr
 	}
 	put(h-5, seg{"  " + note, muted})
 	put(h-4, seg{strings.Repeat(th.box.h, w), border})
+	if d := p.discovery(); d != nil && d.playing {
+		switch {
+		case d.upNext != nil && d.upNext.ID != "":
+			next := d.upNext.Title + " — " + d.upNext.Channel
+			if d.upNext.reason != "" {
+				next += " · " + d.upNext.reason
+			}
+			put(h-4, seg{"  Next  ", accent}, seg{fit(next, max(0, w-10)) + " ", dim})
+		case d.pending != nil || d.optionsCh != nil:
+			put(h-4, seg{"  Next  ", accent}, seg{"finding the next song…", dim})
+		}
+	}
 	if d := p.discovery(); d != nil {
 		label := "▶"
 		if p.live.paused {
@@ -138,7 +156,7 @@ func (p *player) catalogFrame(w, h int) []string {
 		} else if !d.playing {
 			label = "…"
 		}
-		rows[h-3] = spread(w, base, []seg{{"  " + label + "  ", accent}, {fit(d.song.Title, w/2), bold}, {"  " + fit(d.song.Channel, max(0, w/2-20)), dim}}, []seg{{fmt.Sprintf("%d%%  ", p.volume), amber}}) + reset
+		rows[h-3] = spread(w, base, []seg{{"  " + label + "  ", accent}, {fit(d.song.Title, w/2), bold}, {"  " + fit(strings.TrimSuffix(d.song.Channel+" · "+d.song.reason, " · "), max(0, w/2-20)), dim}}, []seg{{fmt.Sprintf("%d%%  ", p.volume), amber}}) + reset
 		if p.notice != "" {
 			put(h-2, seg{"  " + p.notice, accent})
 		} else {
@@ -151,7 +169,10 @@ func (p *player) catalogFrame(w, h int) []string {
 	}
 	hints := []string{"/", "Search", "P", "Taste", "Esc", "Back", "Q", "Quit"}
 	if p.discovery() != nil {
-		hints = []string{"Space", "Pause", ">", "Skip", "*", "Like", "X", "Stop", "/", "Search", "±", "Volume", "Q", "Quit"}
+		hints = []string{"Space", "Pause", ">", "Skip", "*", "Like", "F/B", "Further/Back", "S", "Surprise", "D", "Never", ":", "Mode", "/", "Search", "H", "For You", "X", "Stop", "Q", "Quit"}
+	}
+	if c.command {
+		hints = []string{"Enter", "Steer", "Esc", "Cancel"}
 	}
 	if c.editing {
 		hints = []string{"Tab", "Category", "Enter", "Search", "Esc", "Cancel"}
